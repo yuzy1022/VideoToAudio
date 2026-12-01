@@ -9,6 +9,7 @@ import androidx.media3.common.MediaItem
 import androidx.media3.common.audio.SonicAudioProcessor
 import androidx.media3.common.MimeTypes
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.effect.Presentation
 import androidx.media3.transformer.AudioEncoderSettings
 import androidx.media3.transformer.Composition
 import androidx.media3.transformer.DefaultEncoderFactory
@@ -45,9 +46,16 @@ data class VideoInfo(
     val artist: String?,
 )
 
+/** 영상 자르기·붙이기에 쓰는 원본 정보 */
+data class VideoClip(val uri: Uri, val range: Range?, val width: Int, val height: Int, val rotation: Int, val hasAudio: Boolean) {
+    /** 화면에 보이는 크기 (회전 반영) */
+    val displayWidth get() = if (rotation % 180 != 0) height else width
+    val displayHeight get() = if (rotation % 180 != 0) width else height
+}
+
 /**
- * Media3 Transformer 를 이용한 비디오→오디오 변환, 자르기, 붙이기.
- * 변환·자르기는 M4A/MP3/FLAC/WAV, 붙이기는 M4A 로 저장된다.
+ * Media3 Transformer 를 이용한 비디오→오디오 변환, 오디오·영상 자르기와 붙이기.
+ * 오디오 변환·자르기는 M4A/MP3/FLAC/WAV, 오디오 붙이기는 M4A, 영상은 MP4(H.264/AAC) 로 저장된다.
  */
 @OptIn(UnstableApi::class)
 class MediaProcessor(private val context: Context) {
@@ -113,7 +121,7 @@ class MediaProcessor(private val context: Context) {
      * - [removeSelection] = true : 선택 구간을 잘라내고 앞뒤를 이어붙임
      */
     suspend fun trim(
-        source: File,
+        source: Uri,
         durationMs: Long,
         selection: Range,
         removeSelection: Boolean,
@@ -121,14 +129,45 @@ class MediaProcessor(private val context: Context) {
         options: ExportOptions,
         onProgress: (Int) -> Unit,
     ) {
-        extractAudio(Uri.fromFile(source), output, trimRanges(durationMs, selection, removeSelection), options, onProgress)
+        extractAudio(source, output, trimRanges(durationMs, selection, removeSelection), options, onProgress)
     }
 
     /** 여러 오디오 파일을 순서대로 이어붙인다. 각 파일에 구간을 지정할 수도 있다. */
-    suspend fun merge(sources: List<Pair<File, Range?>>, output: File, onProgress: (Int) -> Unit) {
+    suspend fun merge(sources: List<Pair<Uri, Range?>>, output: File, onProgress: (Int) -> Unit) {
         require(sources.size >= 2) { "두 개 이상의 파일을 선택하세요" }
-        val items = sources.map { (f, r) -> item(Uri.fromFile(f), r) }
+        val items = sources.map { (u, r) -> item(u, r) }
         export(Composition.Builder(EditedMediaItemSequence(items)).build(), output, reencode = true, onProgress)
+    }
+
+    /**
+     * 영상 자르기·붙이기: [clips] 를 순서대로 이어 MP4(H.264 + AAC) 로 저장한다.
+     * 화면 크기가 서로 다르면 첫 번째 영상 크기에 맞춰 비율을 유지한 채 넣는다(남는 부분은 검은 여백).
+     * 구간 경계는 키프레임과 상관없이 정확하게 자르기 위해 다시 인코딩한다.
+     */
+    suspend fun editVideo(clips: List<VideoClip>, output: File, onProgress: (Int) -> Unit) {
+        require(clips.isNotEmpty()) { "영상이 없습니다" }
+        val first = clips.first()
+        val sameSize = clips.all { it.displayWidth == first.displayWidth && it.displayHeight == first.displayHeight }
+        val presentation = if (sameSize || first.displayWidth <= 0) null else Presentation.createForWidthAndHeight(
+            first.displayWidth and 1.inv(), first.displayHeight and 1.inv(), Presentation.LAYOUT_SCALE_TO_FIT,
+        )
+        val items = clips.map { c ->
+            val builder = MediaItem.Builder().setUri(c.uri)
+            c.range?.let { r ->
+                val clip = MediaItem.ClippingConfiguration.Builder().setStartPositionMs(r.startMs)
+                r.endMs?.let { clip.setEndPositionMs(it) }
+                builder.setClippingConfiguration(clip.build())
+            }
+            EditedMediaItem.Builder(builder.build()).apply {
+                if (presentation != null) setEffects(Effects(emptyList(), listOf(presentation)))
+            }.build()
+        }
+        val anyAudio = clips.any { it.hasAudio }
+        val composition = Composition.Builder(EditedMediaItemSequence(items))
+            // 소리가 없는 영상이 섞여 있으면 그 부분은 무음으로 채운다
+            .experimentalSetForceAudioTrack(anyAudio && clips.any { !it.hasAudio })
+            .build()
+        export(composition, output, reencode = anyAudio, onProgress, video = true)
     }
 
     private fun item(uri: Uri, range: Range?, forceTranscode: Boolean = false): EditedMediaItem {
@@ -152,6 +191,7 @@ class MediaProcessor(private val context: Context) {
         reencode: Boolean,
         onProgress: (Int) -> Unit,
         bitrateKbps: Int? = null,
+        video: Boolean = false,
     ) = withContext(Dispatchers.Main) {
         output.parentFile?.mkdirs()
         output.delete()
@@ -172,6 +212,8 @@ class MediaProcessor(private val context: Context) {
                     }
                 })
             if (reencode) builder.setAudioMimeType(MimeTypes.AUDIO_AAC)
+            // 어떤 기기·플레이어에서도 재생되도록 H.264 로 저장
+            if (video) builder.setVideoMimeType(MimeTypes.VIDEO_H264)
             if (reencode && bitrateKbps != null) {
                 builder.setEncoderFactory(
                     DefaultEncoderFactory.Builder(context)

@@ -2,6 +2,8 @@ package com.example.videotoaudio.data
 
 import android.graphics.BitmapFactory
 import org.jaudiotagger.audio.AudioFileIO
+import org.jaudiotagger.audio.mp4.Mp4TagReader
+import org.jaudiotagger.audio.mp4.Mp4TagWriter
 import org.jaudiotagger.tag.FieldKey
 import org.jaudiotagger.tag.Tag
 import org.jaudiotagger.tag.TagOptionSingleton
@@ -28,7 +30,10 @@ data class AudioTags(
     val coverMime: String? = null,
 )
 
-/** jaudiotagger 로 m4a / mp3 / flac / ogg / wav 태그를 읽고 쓴다. */
+/**
+ * jaudiotagger 로 m4a / mp3 / flac / ogg / wav 오디오와 mp4 / m4v / mov 영상의 태그를 읽고 쓴다.
+ * (영상은 jaudiotagger 의 일반 경로가 거부하므로 MP4 태그 리더/라이터를 직접 쓴다)
+ */
 object TagManager {
 
     init {
@@ -49,8 +54,14 @@ object TagManager {
         FieldKey.LYRICS to { t -> t.lyrics },
     )
 
+    private val VIDEO_EXT = setOf("mp4", "m4v", "mov")
+    private val MP4_EXT = setOf("m4a", "mp4", "m4v", "mov", "aac")
+
+    private fun isVideo(file: File) = file.extension.lowercase() in VIDEO_EXT
+
     fun read(file: File): AudioTags {
-        val tag = AudioFileIO.read(file).tag ?: return AudioTags()
+        val tag = (if (isVideo(file)) Mp4TagReader().read(file.toPath()) else AudioFileIO.read(file).tag)
+            ?: return AudioTags()
         fun get(k: FieldKey) = runCatching { tag.getFirst(k) }.getOrNull().orEmpty()
         val art = runCatching { tag.firstArtwork }.getOrNull()
         return AudioTags(
@@ -70,15 +81,25 @@ object TagManager {
     }
 
     fun write(file: File, tags: AudioTags) {
-        val isMp4 = file.extension.lowercase() in setOf("m4a", "mp4", "aac")
-        val oldMdat = if (isMp4) runCatching { Mp4OffsetFixer.mdatPayloadStart(file) }.getOrNull() else null
+        val snapshot = if (file.extension.lowercase() in MP4_EXT) Mp4OffsetFixer.snapshot(file) else null
         writeTags(file, tags)
-        if (oldMdat != null) Mp4OffsetFixer.fix(file, oldMdat)
+        if (snapshot != null) Mp4OffsetFixer.fix(file, snapshot)
     }
 
     private fun writeTags(file: File, tags: AudioTags) {
+        if (isVideo(file)) {
+            val path = file.toPath()
+            val tag = Mp4TagReader().read(path)
+            fill(tag, tags)
+            Mp4TagWriter(file.path).write(tag, path)
+            return
+        }
         val audio = AudioFileIO.read(file)
-        val tag: Tag = audio.tagOrCreateAndSetDefault
+        fill(audio.tagOrCreateAndSetDefault, tags)
+        audio.commit()
+    }
+
+    private fun fill(tag: Tag, tags: AudioTags) {
         for ((key, getter) in TEXT_FIELDS) {
             val value = getter(tags).trim()
             if (value.isEmpty()) {
@@ -110,7 +131,6 @@ object TagManager {
                 tag.setField(art)
             }
         }
-        audio.commit()
     }
 
     /** 원본 파일의 태그를 새로 만든 파일로 복사 (자르기/붙이기 결과물에 사용) */
@@ -118,7 +138,9 @@ object TagManager {
         runCatching { write(to, transform(read(from))) }
     }
 
-    fun isSupported(file: File) = file.extension.lowercase() in setOf("m4a", "mp3", "flac", "ogg", "wav")
+    fun isSupported(file: File) = isSupportedExt(file.extension)
+
+    fun isSupportedExt(ext: String) = ext.lowercase() in setOf("m4a", "mp3", "flac", "ogg", "wav") + VIDEO_EXT
 
     private fun guessMime(bytes: ByteArray): String =
         if (bytes.size > 3 && bytes[0] == 0x89.toByte() && bytes[1] == 'P'.code.toByte()) "image/png" else "image/jpeg"

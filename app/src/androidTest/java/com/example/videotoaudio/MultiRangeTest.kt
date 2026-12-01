@@ -4,7 +4,7 @@ import android.media.MediaMetadataRetriever
 import android.net.Uri
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
-import com.example.videotoaudio.data.AudioLibrary
+import com.example.videotoaudio.data.MediaFiles
 import com.example.videotoaudio.media.ExportOptions
 import com.example.videotoaudio.media.MediaProcessor
 import com.example.videotoaudio.media.OutputFormat
@@ -94,10 +94,10 @@ class MultiRangeTest {
     fun trimWithFormats() = runBlocking {
         val song = asset("song.mp3")   // 5초 MP3
         val keep = File(dir, "keep.mp3")
-        processor.trim(song, 5_000, Range(1_000, 3_000), false, keep, ExportOptions(OutputFormat.MP3, 128)) {}
+        processor.trim(Uri.fromFile(song), 5_000, Range(1_000, 3_000), false, keep, ExportOptions(OutputFormat.MP3, 128)) {}
         assertDuration(keep, 2_000)
         val cut = File(dir, "cut.flac")
-        processor.trim(song, 5_000, Range(1_000, 3_000), true, cut, ExportOptions(OutputFormat.FLAC, null)) {}
+        processor.trim(Uri.fromFile(song), 5_000, Range(1_000, 3_000), true, cut, ExportOptions(OutputFormat.FLAC, null)) {}
         assertDuration(cut, 3_000)
         assertEquals(listOf(Range(0, 1_000), Range(3_000, null)), MediaProcessor.trimRanges(5_000, Range(1_000, 3_000), true))
     }
@@ -125,10 +125,9 @@ class MultiRangeTest {
 
     @Test
     fun overwriteTruncates() {
-        val lib = AudioLibrary(ctx)
         val target = File(dir, "target.bin").apply { writeBytes(ByteArray(10_000) { 7 }) }
         val src = File(dir, "src.bin").apply { writeBytes(ByteArray(1_000) { 3 }) }
-        lib.overwrite(Uri.fromFile(target), src)
+        MediaFiles.overwrite(ctx, Uri.fromFile(target), src)
         assertArrayEquals(src.readBytes(), target.readBytes())
     }
 
@@ -144,11 +143,10 @@ class MultiRangeTest {
         val uri = resolver.insert(android.provider.MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)!!
         try {
             resolver.openOutputStream(uri)!!.use { o -> testCtx.assets.open("song.mp3").use { it.copyTo(o) } }
-            val lib = AudioLibrary(ctx)
-            assertEquals("mp3", lib.nameAndExt(uri).second)
-            val work = lib.copyToDir(uri, File(dir, "work"))
+            assertEquals("mp3", MediaFiles.ext(MediaFiles.nameWithExt(ctx, uri)))
+            val work = MediaFiles.copyToDir(ctx, uri, File(dir, "work"))
             com.example.videotoaudio.data.TagManager.write(work, com.example.videotoaudio.data.AudioTags(title = "기기에서 고친 제목"))
-            lib.overwrite(uri, work)
+            MediaFiles.overwrite(ctx, uri, work)
             val back = File(dir, "back.mp3")
             resolver.openInputStream(uri)!!.use { i -> back.outputStream().use { i.copyTo(it) } }
             assertArrayEquals(work.readBytes(), back.readBytes())
@@ -156,8 +154,8 @@ class MultiRangeTest {
 
             // 자르기 결과(더 짧은 파일)로 덮어써도 뒤에 옛 데이터가 남지 않는지
             val short = File(dir, "short.mp3")
-            runBlocking { processor.trim(work, 5_000, Range(0, 1_000), false, short, ExportOptions(OutputFormat.MP3, 128)) {} }
-            lib.overwrite(uri, short)
+            runBlocking { processor.trim(Uri.fromFile(work), 5_000, Range(0, 1_000), false, short, ExportOptions(OutputFormat.MP3, 128)) {} }
+            MediaFiles.overwrite(ctx, uri, short)
             resolver.openInputStream(uri)!!.use { i -> back.outputStream().use { i.copyTo(it) } }
             assertEquals(short.length(), back.length())
             assertDuration(back, 1_000)

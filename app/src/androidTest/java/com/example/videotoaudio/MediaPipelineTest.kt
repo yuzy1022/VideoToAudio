@@ -93,27 +93,27 @@ class MediaPipelineTest {
 
         // 3a. 자르기 - 구간 남기기
         val c = File(dir, "c.m4a")
-        processor.trim(a, 12_000, Range(1_000, 3_500), removeSelection = false, c, ExportOptions(OutputFormat.M4A, 128)) {}
+        processor.trim(Uri.fromFile(a), 12_000, Range(1_000, 3_500), removeSelection = false, c, ExportOptions(OutputFormat.M4A, 128)) {}
         assertDuration(c, 2_500)
         TagManager.copy(a, c) { it.copy(title = "잘라낸 것") }
         assertEquals("잘라낸 것", TagManager.read(c).title)
 
         // 3b. 자르기 - 구간 삭제
         val d = File(dir, "d.m4a")
-        processor.trim(a, 12_000, Range(4_000, 9_000), removeSelection = true, d, ExportOptions(OutputFormat.M4A, 128)) {}
+        processor.trim(Uri.fromFile(a), 12_000, Range(4_000, 9_000), removeSelection = true, d, ExportOptions(OutputFormat.M4A, 128)) {}
         assertDuration(d, 7_000)
 
         // 3c. 붙이기 (m4a 44.1kHz + mp3 48kHz)
         val e = File(dir, "e.m4a")
-        processor.merge(listOf(c to null, b to null, mp3 to null), e) {}
+        processor.merge(listOf(Uri.fromFile(c) to null, Uri.fromFile(b) to null, Uri.fromFile(mp3) to null), e) {}
         assertDuration(e, 2_500 + 4_000 + 5_000)
 
         // 3d. 커버가 들어간 파일을 앞에 두고 붙이기 (mdat 이동 후 오프셋 보정 확인)
         val f = File(dir, "f.m4a")
-        processor.merge(listOf(covered to null, c to null), f) {}
+        processor.merge(listOf(Uri.fromFile(covered) to null, Uri.fromFile(c) to null), f) {}
         assertDuration(f, 12_000 + 2_500)
         val g = File(dir, "g.m4a")
-        processor.trim(covered, 12_000, Range(4_000, 9_000), removeSelection = true, g, ExportOptions(OutputFormat.M4A, 128)) {}
+        processor.trim(Uri.fromFile(covered), 12_000, Range(4_000, 9_000), removeSelection = true, g, ExportOptions(OutputFormat.M4A, 128)) {}
         assertDuration(g, 7_000)
 
         // mp3 태그

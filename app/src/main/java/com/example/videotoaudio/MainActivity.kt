@@ -5,28 +5,37 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.AudioFile
 import androidx.compose.material.icons.filled.ContentCut
-import androidx.compose.material.icons.filled.LibraryMusic
-import androidx.compose.material.icons.filled.VideoFile
+import androidx.compose.material.icons.filled.Sell
+import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.ListItem
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.NavigationBar
-import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.dynamicDarkColorScheme
@@ -37,17 +46,21 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.unit.dp
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.dp
 import androidx.core.content.IntentCompat
-import androidx.activity.compose.rememberLauncherForActivityResult
 import com.example.videotoaudio.ui.ConvertScreen
-import com.example.videotoaudio.ui.CreateAudioDocument
-import com.example.videotoaudio.ui.EditScreen
+import com.example.videotoaudio.ui.CreateMediaDocument
+import com.example.videotoaudio.ui.EditHubScreen
+import com.example.videotoaudio.ui.HomeScreen
 import com.example.videotoaudio.ui.JobDialog
 import com.example.videotoaudio.ui.LibraryScreen
+import com.example.videotoaudio.ui.MergeScreen
+import com.example.videotoaudio.ui.SettingsScreen
 import com.example.videotoaudio.ui.TagEditorScreen
+import com.example.videotoaudio.ui.TrimScreen
 
 class MainActivity : ComponentActivity() {
 
@@ -65,16 +78,29 @@ class MainActivity : ComponentActivity() {
         handleShareIntent(intent)
     }
 
-    /** 다른 앱에서 '공유'로 보낸 비디오/오디오 처리 */
+    override fun onResume() {
+        super.onResume()
+        // 다른 앱에서 파일을 지우거나 옮겼을 수 있으므로 다시 읽는다
+        vm.refresh()
+    }
+
+    /** 다른 앱에서 '공유'로 보낸 영상/오디오 → 무엇을 할지 묻는다 */
     private fun handleShareIntent(intent: Intent?) {
         if (intent?.action != Intent.ACTION_SEND) return
         val uri = IntentCompat.getParcelableExtra(intent, Intent.EXTRA_STREAM, Uri::class.java) ?: return
-        val type = intent.type ?: contentResolver.getType(uri) ?: ""
-        when {
-            type.startsWith("video/") -> { vm.tab = Tab.CONVERT; vm.selectVideo(uri) }
-            type.startsWith("audio/") -> { vm.tab = Tab.LIBRARY; vm.importAudio(listOf(uri)) }
-        }
+        vm.receive(uri)
     }
+}
+
+private fun titleOf(screen: Screen) = when (screen) {
+    Screen.HOME -> "미디어 편집기"
+    Screen.EDIT -> "미디어 편집"
+    Screen.TRIM -> "자르기"
+    Screen.MERGE -> "붙이기"
+    Screen.TAGS -> "태그 편집"
+    Screen.CONVERT -> "영상 → 오디오 변환"
+    Screen.LIBRARY -> "라이브러리"
+    Screen.SETTINGS -> "설정"
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -83,8 +109,8 @@ private fun App(vm: MainViewModel) {
     val snackbar = remember { SnackbarHostState() }
     LaunchedEffect(Unit) { vm.messages.collect { snackbar.showSnackbar(it) } }
 
-    // 결과물을 기기에 저장할 때 저장 위치 선택 창
-    val saveAs = rememberLauncherForActivityResult(CreateAudioDocument()) { vm.finishSaveAs(it) }
+    // 매번 지정일 때 결과물 저장 위치 선택 창
+    val saveAs = rememberLauncherForActivityResult(CreateMediaDocument()) { vm.finishSaveAs(it) }
     val pending = vm.pendingSaveAs
     LaunchedEffect(pending) {
         if (pending != null && !vm.saveAsShown) {
@@ -93,58 +119,90 @@ private fun App(vm: MainViewModel) {
         }
     }
 
-    val tagTarget = vm.tagEditTarget
+    val screen = vm.screen
+    BackHandler(enabled = vm.stack.size > 1 && screen != Screen.TAGS) { vm.back() }
+
     Box(Modifier.fillMaxSize()) {
-    if (tagTarget != null) {
-        TagEditorScreen(vm, tagTarget) { vm.tagEditTarget = null }
-    } else {
-        Scaffold(
-            topBar = {
-                TopAppBar(title = {
-                    Text(
-                        when (vm.tab) {
-                            Tab.LIBRARY -> "내 오디오"
-                            Tab.CONVERT -> "비디오 → 오디오 변환"
-                            Tab.EDIT -> "오디오 편집"
+        val tagTarget = vm.tagTarget
+        if (screen == Screen.TAGS && tagTarget != null) {
+            TagEditorScreen(vm, tagTarget)
+        } else {
+            Scaffold(
+                topBar = {
+                    TopAppBar(
+                        title = { Text(titleOf(screen)) },
+                        navigationIcon = {
+                            if (vm.stack.size > 1) {
+                                IconButton(onClick = { vm.back() }) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "뒤로") }
+                            }
+                        },
+                        actions = {
+                            if (screen == Screen.HOME) {
+                                IconButton(onClick = { vm.open(Screen.SETTINGS) }) { Icon(Icons.Default.Settings, "설정") }
+                            }
                         },
                     )
-                })
-            },
-            bottomBar = {
-                NavigationBar {
-                    NavigationBarItem(
-                        selected = vm.tab == Tab.LIBRARY, onClick = { vm.tab = Tab.LIBRARY },
-                        icon = { Icon(Icons.Default.LibraryMusic, null) }, label = { Text("라이브러리") },
-                    )
-                    NavigationBarItem(
-                        selected = vm.tab == Tab.CONVERT, onClick = { vm.tab = Tab.CONVERT },
-                        icon = { Icon(Icons.Default.VideoFile, null) }, label = { Text("변환") },
-                    )
-                    NavigationBarItem(
-                        selected = vm.tab == Tab.EDIT, onClick = { vm.tab = Tab.EDIT },
-                        icon = { Icon(Icons.Default.ContentCut, null) }, label = { Text("편집") },
-                    )
-                }
-            },
-        ) { padding ->
-            Surface(Modifier.padding(padding)) {
-                when (vm.tab) {
-                    Tab.LIBRARY -> LibraryScreen(vm)
-                    Tab.CONVERT -> ConvertScreen(vm)
-                    Tab.EDIT -> EditScreen(vm)
+                },
+            ) { padding ->
+                Surface(Modifier.padding(padding)) {
+                    when (screen) {
+                        Screen.HOME, Screen.TAGS -> HomeScreen(vm)
+                        Screen.EDIT -> EditHubScreen(vm)
+                        Screen.TRIM -> TrimScreen(vm)
+                        Screen.MERGE -> MergeScreen(vm)
+                        Screen.CONVERT -> ConvertScreen(vm)
+                        Screen.LIBRARY -> LibraryScreen(vm)
+                        Screen.SETTINGS -> SettingsScreen(vm)
+                    }
                 }
             }
         }
-    }
 
-    // 태그 편집 화면에서도 메시지가 보이도록 최상단에 겹쳐 표시
-    SnackbarHost(
-        snackbar,
-        Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(bottom = 80.dp),
-    )
+        SnackbarHost(
+            snackbar,
+            Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(bottom = 80.dp),
+        )
     }
 
     vm.job?.let { JobDialog(it, onCancel = vm::cancelJob) }
+
+    // 저장 위치 창을 취소했을 때: 결과물을 버릴지 다시 저장할지
+    vm.unsavedResult?.let { req ->
+        AlertDialog(
+            onDismissRequest = {},
+            title = { Text("저장하지 않았습니다") },
+            text = { Text("'${req.file.name}' 결과물을 저장하지 않으면 사라집니다.") },
+            confirmButton = { TextButton(onClick = vm::retrySave) { Text("저장 위치 고르기") } },
+            dismissButton = { TextButton(onClick = vm::discardResult) { Text("버리기", color = MaterialTheme.colorScheme.error) } },
+        )
+    }
+
+    // 공유로 받은 파일
+    vm.incoming?.let { media ->
+        AlertDialog(
+            onDismissRequest = { vm.incoming = null },
+            title = { Text(media.entry.name) },
+            text = {
+                Column {
+                    @Composable
+                    fun option(label: String, icon: androidx.compose.ui.graphics.vector.ImageVector, action: () -> Unit) =
+                        ListItem(
+                            headlineContent = { Text(label) },
+                            leadingContent = { Icon(icon, null) },
+                            modifier = Modifier.clip(RoundedCornerShape(12.dp)).clickable { vm.incoming = null; action() },
+                        )
+                    option("자르기", Icons.Default.ContentCut) { vm.open(Screen.EDIT); vm.openTrim(media) }
+                    option("태그 편집", Icons.Default.Sell) { vm.openTags(media) }
+                    if (media.isVideo) option("오디오로 변환", Icons.Default.AudioFile) {
+                        vm.selectVideo(media.uri)
+                        vm.open(Screen.CONVERT)
+                    }
+                }
+            },
+            confirmButton = {},
+            dismissButton = { TextButton(onClick = { vm.incoming = null }) { Text("닫기") } },
+        )
+    }
 }
 
 @Composable

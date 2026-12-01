@@ -1,8 +1,5 @@
 package com.example.videotoaudio.ui
 
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.PickVisualMediaRequest
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -82,12 +79,7 @@ import java.io.File
 
 @Composable
 fun ConvertScreen(vm: MainViewModel) {
-    val pickMedia = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
-        uri?.let(vm::selectVideo)
-    }
-    val pickFile = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        uri?.let(vm::selectVideo)
-    }
+    val pick = rememberMediaPicker(vm, "변환할 영상 선택") { list -> vm.selectVideo(list.first().uri) }
 
     val info = vm.videoInfo
     Column(
@@ -102,24 +94,15 @@ fun ConvertScreen(vm: MainViewModel) {
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
                     Icon(Icons.Default.VideoLibrary, null, Modifier.size(56.dp), tint = MaterialTheme.colorScheme.primary)
-                    Text("비디오를 선택하세요", style = MaterialTheme.typography.titleMedium)
+                    Text("영상을 선택하세요", style = MaterialTheme.typography.titleMedium)
                     Text(
-                        "MP4, MKV, WEBM, 3GP 등 기기에서 재생 가능한 비디오의 소리를 M4A·MP3·FLAC·WAV 오디오로 추출합니다. 원하는 구간 여러 개만 골라 하나로 합칠 수도 있습니다.",
+                        "MP4, MKV, WEBM, 3GP 등 기기에서 재생 가능한 영상의 소리를 M4A·MP3·FLAC·WAV 오디오로 추출합니다. 원하는 구간 여러 개만 골라 하나로 합칠 수도 있습니다.",
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
-                    Button(
-                        onClick = {
-                            pickMedia.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly))
-                        },
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Icon(Icons.Default.VideoLibrary, null)
-                        Text("  갤러리에서 선택")
-                    }
-                    OutlinedButton(onClick = { pickFile.launch(arrayOf("video/*")) }, modifier = Modifier.fillMaxWidth()) {
+                    Button(onClick = { pick(MediaKind.VIDEO) }, modifier = Modifier.fillMaxWidth()) {
                         Icon(Icons.Default.FolderOpen, null)
-                        Text("  파일에서 선택")
+                        Text("  영상 선택")
                     }
                 }
             }
@@ -161,7 +144,7 @@ private fun ConvertForm(vm: MainViewModel, info: com.example.videotoaudio.media.
                         color = if (info.hasAudio) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.error,
                     )
                 }
-                IconButton(onClick = vm::clearVideo) { Icon(Icons.Default.Close, "다른 비디오 선택") }
+                IconButton(onClick = vm::clearVideo) { Icon(Icons.Default.Close, "다른 영상 선택") }
             }
         }
     }
@@ -215,20 +198,7 @@ private fun ConvertForm(vm: MainViewModel, info: com.example.videotoaudio.media.
     }
 
     Section("저장 위치") {
-        SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
-            SegmentedButton(!vm.convertToDevice, { vm.selectConvertToDevice(false) }, SegmentedButtonDefaults.itemShape(0, 2)) {
-                Text("앱 라이브러리")
-            }
-            SegmentedButton(vm.convertToDevice, { vm.selectConvertToDevice(true) }, SegmentedButtonDefaults.itemShape(1, 2)) {
-                Text("기기에 바로 저장")
-            }
-        }
-        Text(
-            if (vm.convertToDevice) "변환이 끝나면 저장할 폴더를 고르는 창이 열립니다. 앱 저장공간에는 남지 않습니다."
-            else "앱 안에 보관합니다 (앱 저장공간 사용). 라이브러리에서 재생·편집하고 나중에 기기로 내보낼 수 있습니다.",
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
+        SaveDestinationNote(vm)
     }
 
     // 태그
@@ -256,16 +226,6 @@ private fun ConvertForm(vm: MainViewModel, info: com.example.videotoaudio.media.
         Text("  ${vm.exportOptions.format.label}로 변환")
     }
     Spacer(Modifier.height(24.dp))
-}
-
-@Composable
-fun Section(title: String, content: @Composable () -> Unit) {
-    Card(Modifier.fillMaxWidth(), colors = CardDefaults.outlinedCardColors(), border = CardDefaults.outlinedCardBorder()) {
-        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text(title, style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.primary)
-            content()
-        }
-    }
 }
 
 /**

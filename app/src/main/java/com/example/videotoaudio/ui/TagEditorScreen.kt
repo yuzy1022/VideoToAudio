@@ -54,18 +54,24 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
-import com.example.videotoaudio.EditSource
+import androidx.compose.material.icons.filled.Movie
+import androidx.compose.material3.Slider
+import androidx.compose.runtime.mutableFloatStateOf
 import com.example.videotoaudio.MainViewModel
 import com.example.videotoaudio.SaveMode
-import com.example.videotoaudio.data.AudioLibrary
+import com.example.videotoaudio.TagTarget
+import com.example.videotoaudio.data.MediaFiles
 import com.example.videotoaudio.data.AudioTags
 import com.example.videotoaudio.data.TagManager
 import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun TagEditorScreen(vm: MainViewModel, source: EditSource, onClose: () -> Unit) {
-    val file = source.file
+fun TagEditorScreen(vm: MainViewModel, target: TagTarget) {
+    val file = target.work
+    val media = target.media
+    val isVideo = media.isVideo
+    val onClose = vm::closeTags
     val scope = rememberCoroutineScope()
     var saveDialog by remember { mutableStateOf(false) }
     var original by remember(file) { mutableStateOf<AudioTags?>(null) }
@@ -76,7 +82,7 @@ fun TagEditorScreen(vm: MainViewModel, source: EditSource, onClose: () -> Unit) 
     LaunchedEffect(file) {
         if (!TagManager.isSupported(file)) {
             error = "${file.extension.uppercase()} 형식은 태그 편집을 지원하지 않습니다.\n" +
-                "편집 탭에서 M4A·MP3 등으로 다시 저장한 뒤 편집하세요."
+                "자르기에서 M4A·MP3·MP4 등으로 다시 저장한 뒤 편집하세요."
             return@LaunchedEffect
         }
         try {
@@ -105,7 +111,7 @@ fun TagEditorScreen(vm: MainViewModel, source: EditSource, onClose: () -> Unit) 
     Scaffold(
         topBar = {
             TopAppBar(
-                title = { Text("태그·썸네일 편집") },
+                title = { Text(if (isVideo) "영상 태그 편집" else "태그·썸네일 편집") },
                 navigationIcon = {
                     IconButton(onClick = tryClose) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "뒤로") }
                 },
@@ -137,14 +143,14 @@ fun TagEditorScreen(vm: MainViewModel, source: EditSource, onClose: () -> Unit) 
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 Text(
-                    file.name + if (source.isDevice) " · 기기 파일" else " · 라이브러리",
+                    media.entry.name + if (media.entry.canWrite) "" else " · 읽기 전용 (새 파일로 저장)",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.outline,
                 )
 
                 // 커버 이미지
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    val bmp = remember(tags.cover) { tags.cover?.let { AudioLibrary.decodeThumbnail(it, 400) } }
+                    val bmp = remember(tags.cover) { tags.cover?.let { MediaFiles.decodeThumbnail(it, 400) } }
                     Box(
                         Modifier
                             .size(140.dp)
@@ -169,55 +175,69 @@ fun TagEditorScreen(vm: MainViewModel, source: EditSource, onClose: () -> Unit) 
                         }
                     }
                 }
+                if (isVideo && media.meta.durationMs > 0) {
+                    // 영상의 한 장면을 커버(썸네일)로
+                    var at by remember { mutableFloatStateOf(media.meta.durationMs / 10f) }
+                    Text("영상 장면을 커버로: ${formatTime(at.toLong())}", style = MaterialTheme.typography.bodySmall)
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Slider(at, { at = it }, Modifier.weight(1f), valueRange = 0f..media.meta.durationMs.toFloat())
+                        OutlinedButton(onClick = {
+                            scope.launch {
+                                val jpeg = vm.frameCover(media.uri, at.toLong())
+                                if (jpeg != null) tags = tags.copy(cover = jpeg, coverMime = "image/jpeg")
+                                else vm.toast("장면을 가져올 수 없습니다")
+                            }
+                        }) {
+                            Icon(Icons.Default.Movie, null)
+                            Text(" 이 장면")
+                        }
+                    }
+                }
                 Spacer(Modifier.height(4.dp))
 
                 Field("제목", tags.title) { tags = tags.copy(title = it) }
                 Field("아티스트", tags.artist) { tags = tags.copy(artist = it) }
                 Field("앨범", tags.album) { tags = tags.copy(album = it) }
-                Field("앨범 아티스트", tags.albumArtist) { tags = tags.copy(albumArtist = it) }
+                if (!isVideo) Field("앨범 아티스트", tags.albumArtist) { tags = tags.copy(albumArtist = it) }
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Field("장르", tags.genre, Modifier.weight(1f)) { tags = tags.copy(genre = it) }
                     Field("연도", tags.year, Modifier.weight(0.6f), KeyboardType.Number) { tags = tags.copy(year = it) }
-                    Field("트랙", tags.track, Modifier.weight(0.5f), KeyboardType.Number) { tags = tags.copy(track = it) }
+                    if (!isVideo) Field("트랙", tags.track, Modifier.weight(0.5f), KeyboardType.Number) { tags = tags.copy(track = it) }
                 }
-                Field("작곡가", tags.composer) { tags = tags.copy(composer = it) }
-                Field("코멘트", tags.comment, singleLine = false) { tags = tags.copy(comment = it) }
-                Field("가사", tags.lyrics, singleLine = false, minLines = 4) { tags = tags.copy(lyrics = it) }
+                if (!isVideo) Field("작곡가", tags.composer) { tags = tags.copy(composer = it) }
+                Field(if (isVideo) "설명 (코멘트)" else "코멘트", tags.comment, singleLine = false) { tags = tags.copy(comment = it) }
+                if (!isVideo) Field("가사", tags.lyrics, singleLine = false, minLines = 4) { tags = tags.copy(lyrics = it) }
                 Spacer(Modifier.height(32.dp))
             }
         }
     }
 
     if (saveDialog) {
-        var mode by remember { mutableStateOf(SaveMode.OVERWRITE) }
-        var name by remember { mutableStateOf("${file.nameWithoutExtension} (수정)") }
+        var asked by remember { mutableStateOf(SaveMode.NEW_FILE) }
+        var name by remember { mutableStateOf("${media.entry.baseName} (수정)") }
+        val choice = resolveSaveMode(vm, media, file.extension, asked)
         AlertDialog(
             onDismissRequest = { saveDialog = false },
             title = { Text("저장") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    SaveModeSelector(mode, { mode = it })
-                    if (mode == SaveMode.NEW_FILE) {
+                    SaveModeSection(vm, media, file.extension, asked, media.entry.canWrite) { asked = it }
+                    if (choice.mode == SaveMode.NEW_FILE) {
                         OutlinedTextField(name, { name = it }, label = { Text("새 파일 이름") }, singleLine = true,
                             suffix = { Text(".${file.extension}") })
                     }
-                    Text(
-                        when {
-                            mode == SaveMode.OVERWRITE && source.isDevice -> "기기에 있는 원본 파일에 바로 저장합니다."
-                            mode == SaveMode.OVERWRITE -> "라이브러리의 이 파일에 바로 저장합니다."
-                            source.isDevice -> "원본은 그대로 두고, 저장할 위치를 골라 새 파일로 저장합니다."
-                            else -> "원본은 그대로 두고 라이브러리에 새 파일로 저장합니다."
-                        },
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
                 }
             },
             confirmButton = {
                 TextButton(onClick = {
                     saveDialog = false
-                    vm.saveTags(source, tags, mode, name.ifBlank { file.nameWithoutExtension }) { onClose() }
-                }) { Text("저장") }
+                    vm.saveTags(target, tags, choice.mode, name.ifBlank { media.entry.baseName })
+                }) {
+                    Text(
+                        if (choice.mode == SaveMode.OVERWRITE) "원본에 저장" else "새 파일로 저장",
+                        color = if (choice.mode == SaveMode.OVERWRITE) MaterialTheme.colorScheme.error else androidx.compose.ui.graphics.Color.Unspecified,
+                    )
+                }
             },
             dismissButton = { TextButton(onClick = { saveDialog = false }) { Text("취소") } },
         )
