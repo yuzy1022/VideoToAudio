@@ -254,12 +254,26 @@ class MediaProcessor(private val context: Context) {
     companion object {
         private const val MIN_PIECE_MS = 50L
 
-        /** 자르기 결과로 남길 구간 목록 */
-        fun trimRanges(durationMs: Long, selection: Range, removeSelection: Boolean): List<Range> {
-            val pieces = if (!removeSelection) listOf(selection) else buildList {
-                if (selection.startMs > MIN_PIECE_MS) add(Range(0, selection.startMs))
-                val end = selection.endMs ?: durationMs
-                if (durationMs - end > MIN_PIECE_MS) add(Range(end, null))
+        /** 자르기 결과로 남길 구간 목록 (선택 구간 하나) */
+        fun trimRanges(durationMs: Long, selection: Range, removeSelection: Boolean): List<Range> =
+            trimPieces(durationMs, listOf(selection), removeSelection)
+
+        /**
+         * 자르기 결과로 남길 구간 목록.
+         * - 남기기: 선택 구간들을 목록 순서 그대로
+         * - 삭제: 선택 구간들(겹치면 합쳐서)을 모두 빼고 남는 부분들을 시간 순서로
+         */
+        fun trimPieces(durationMs: Long, selections: List<Range>, removeSelection: Boolean): List<Range> {
+            val pieces = if (!removeSelection) {
+                selections.filter { (it.endMs ?: durationMs) - it.startMs >= MIN_PIECE_MS }
+            } else buildList {
+                var pos = 0L
+                for (s in selections.sortedBy { it.startMs }) {
+                    val end = s.endMs ?: durationMs
+                    if (s.startMs - pos > MIN_PIECE_MS) add(Range(pos, s.startMs))
+                    pos = maxOf(pos, end)
+                }
+                if (durationMs - pos > MIN_PIECE_MS) add(Range(pos, null))
             }
             require(pieces.isNotEmpty()) { "남는 구간이 없습니다. 선택 범위를 확인하세요." }
             return pieces

@@ -153,8 +153,9 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     val messages = _messages.receiveAsFlow()
 
     // ── 저장 ─────────────────────────────────────────────
-    var pendingSaveAs by mutableStateOf<SaveAsRequest?>(null)
-        private set
+    /** 저장 위치를 골라야 하는 결과물들 (여러 파일이면 차례로 묻는다) */
+    private var saveQueue by mutableStateOf<List<SaveAsRequest>>(emptyList())
+    val pendingSaveAs: SaveAsRequest? get() = if (unsavedResult == null) saveQueue.firstOrNull() else null
     /** 저장 위치 창을 이미 띄웠는지 (화면 회전 등으로 다시 띄우지 않도록) */
     var saveAsShown = false
     /** 저장 창을 취소한 결과물: 다시 저장할지 버릴지 묻는다 */
@@ -349,7 +350,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         val folder = autoFolder
         if (folder == null) {
             if (folderMode == FolderMode.DEFAULT) toast("기본 저장 폴더에 접근할 수 없어 저장 위치를 직접 고릅니다")
-            pendingSaveAs = SaveAsRequest(out, initialUri)
+            saveQueue = saveQueue + SaveAsRequest(out, initialUri)
             return null
         }
         val doc = withContext(Dispatchers.IO) {
@@ -365,7 +366,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     /** 저장 위치 창 결과. [uri] = null 이면 취소 */
     fun finishSaveAs(uri: Uri?) {
         val req = pendingSaveAs ?: return
-        pendingSaveAs = null
+        saveQueue = saveQueue.drop(1)
         saveAsShown = false
         if (uri == null) {
             unsavedResult = req
@@ -391,7 +392,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     fun retrySave() {
         val req = unsavedResult ?: return
         unsavedResult = null
-        pendingSaveAs = req
+        saveQueue = listOf(req) + saveQueue
     }
 
     fun discardResult() {
@@ -579,24 +580,54 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     /**
      * 자르기. 오디오는 [options] 형식으로, 영상은 MP4 로 저장한다.
-     * [mode] = OVERWRITE 면 원본 파일을 교체한다 (원본과 같은 형식일 때만).
+     * [selections]: 선택 구간들. [removeSelection] 이면 선택 구간들을 빼고 남은 부분을 쓴다.
+     * [separate] 이면 남는 구간마다 따로 파일을 만들고(새 파일로만), 아니면 하나로 이어 붙인다.
+     * [mode] = OVERWRITE 면 원본 파일을 교체한다 (원본과 같은 형식, 하나로 합칠 때만).
      */
-    fun trim(media: OpenedMedia, selection: Range, removeSelection: Boolean, options: ExportOptions, mode: SaveMode, outName: String) {
+    fun trim(
+        media: OpenedMedia,
+        selections: List<Range>,
+        removeSelection: Boolean,
+        options: ExportOptions,
+        mode: SaveMode,
+        outName: String,
+        separate: Boolean = false,
+    ) {
         pause()
         val duration = media.meta.durationMs
         runJob(if (removeSelection) "구간 삭제 중" else "자르는 중") { progress ->
-            val ranges = MediaProcessor.trimRanges(duration, selection, removeSelection)
+            val pieces = MediaProcessor.trimPieces(duration, selections, removeSelection)
             val ext = if (media.isVideo) "mp4" else options.format.ext
-            if (mode == SaveMode.OVERWRITE) require(canOverwrite(media, ext)) { "이 파일은 덮어쓸 수 없습니다" }
-            val out = outFile(if (mode == SaveMode.OVERWRITE) media.entry.baseName else outName, ext)
-            if (media.isVideo) {
-                processor.editVideo(ranges.map { clipOf(media, it) }, out, progress)
-                copyVideoTitle(media, out, if (mode == SaveMode.OVERWRITE) null else outName)
+            if (separate && pieces.size > 1) {
+                require(mode == SaveMode.NEW_FILE) { "여러 파일로 나눌 때는 새 파일로만 저장할 수 있습니다" }
+                val messages = mutableListOf<String?>()
+                pieces.forEachIndexed { i, piece ->
+                    val name = "$outName (${i + 1})"
+                    val out = outFile(name, ext)
+                    val part: (Int) -> Unit = { p -> progress((i * 100 + p) / pieces.size) }
+                    render(media, listOf(piece), out, options, name, part)
+                    messages += deliver(out, media.uri)
+                }
+                val auto = messages.filterNotNull()
+                if (auto.size == pieces.size) "${pieces.size}개 파일로 저장했습니다 (${AppSettings.folderLabel(autoFolder)})"
+                else auto.lastOrNull()
             } else {
-                processor.extractAudio(media.uri, out, ranges, options, progress)
-                copyAudioTags(media, out) { if (mode == SaveMode.OVERWRITE) it else it.copy(title = outName) }
+                if (mode == SaveMode.OVERWRITE) require(canOverwrite(media, ext)) { "이 파일은 덮어쓸 수 없습니다" }
+                val out = outFile(if (mode == SaveMode.OVERWRITE) media.entry.baseName else outName, ext)
+                render(media, pieces, out, options, if (mode == SaveMode.OVERWRITE) null else outName, progress)
+                saveEdit(out, media, mode)
             }
-            saveEdit(out, media, mode)
+        }
+    }
+
+    /** [ranges] 를 이어 붙여 [out] 에 만든다. [title] 이 null 이면 원본 제목 유지 */
+    private suspend fun render(media: OpenedMedia, ranges: List<Range>, out: File, options: ExportOptions, title: String?, progress: (Int) -> Unit) {
+        if (media.isVideo) {
+            processor.editVideo(ranges.map { clipOf(media, it) }, out, progress)
+            copyVideoTitle(media, out, title)
+        } else {
+            processor.extractAudio(media.uri, out, ranges, options, progress)
+            copyAudioTags(media, out) { if (title == null) it else it.copy(title = title) }
         }
     }
 

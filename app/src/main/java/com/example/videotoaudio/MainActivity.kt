@@ -12,6 +12,7 @@ import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
@@ -183,7 +184,7 @@ private fun App(vm: MainViewModel) {
             onDismissRequest = { vm.incoming = null },
             title = { Text(media.entry.name) },
             text = {
-                Column {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     @Composable
                     fun option(label: String, icon: androidx.compose.ui.graphics.vector.ImageVector, action: () -> Unit) =
                         ListItem(

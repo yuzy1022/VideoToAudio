@@ -105,6 +105,15 @@ class VideoEditTest {
         val c = info(cut)
         println("VIDEO cut ${c.durationMs}ms")
         assertTrue("cut ${c.durationMs}", abs(c.durationMs - 9_000) < 400)
+
+        // 두 구간(2~4초, 7~9초) 삭제 → 남는 3구간 합계 8초
+        val multi = File(dir, "multi.mp4")
+        val pieces = MediaProcessor.trimPieces(12_000, listOf(Range(7_000, 9_000), Range(2_000, 4_000)), true)
+        assertEquals(3, pieces.size)
+        processor.editVideo(pieces.map { clip(src, it) }, multi) {}
+        val mm = info(multi)
+        println("VIDEO multi ${mm.durationMs}ms")
+        assertTrue("multi ${mm.durationMs}", abs(mm.durationMs - 8_000) < 400)
     }
 
     @Test

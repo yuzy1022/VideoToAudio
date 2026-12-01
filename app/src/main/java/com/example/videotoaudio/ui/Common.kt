@@ -217,7 +217,7 @@ fun rememberMediaPicker(
             onDismissRequest = { stage = 0 },
             title = { Text(title) },
             text = {
-                Column {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     ListItem(
                         headlineContent = { Text("라이브러리에서 선택") },
                         supportingContent = { Text("최근 작업했거나 추가해 둔 파일") },

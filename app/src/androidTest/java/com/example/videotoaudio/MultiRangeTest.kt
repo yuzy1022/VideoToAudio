@@ -100,6 +100,26 @@ class MultiRangeTest {
         processor.trim(Uri.fromFile(song), 5_000, Range(1_000, 3_000), true, cut, ExportOptions(OutputFormat.FLAC, null)) {}
         assertDuration(cut, 3_000)
         assertEquals(listOf(Range(0, 1_000), Range(3_000, null)), MediaProcessor.trimRanges(5_000, Range(1_000, 3_000), true))
+        // 여러 구간 삭제: 시간 순서로 정렬, 겹치는 구간은 합쳐서 뺀다
+        assertEquals(
+            listOf(Range(0, 1_000), Range(2_000, 3_000), Range(4_000, null)),
+            MediaProcessor.trimPieces(5_000, listOf(Range(3_000, 4_000), Range(1_000, 2_000)), true),
+        )
+        assertEquals(
+            listOf(Range(0, 1_000), Range(3_000, null)),
+            MediaProcessor.trimPieces(5_000, listOf(Range(1_000, 2_500), Range(2_000, 3_000)), true),
+        )
+        // 여러 구간 남기기: 목록 순서 그대로
+        assertEquals(
+            listOf(Range(3_000, 4_000), Range(1_000, 2_000)),
+            MediaProcessor.trimPieces(5_000, listOf(Range(3_000, 4_000), Range(1_000, 2_000)), false),
+        )
+        // 여러 구간 삭제 후 하나로: 5초 - 2초 = 3초
+        val multi = File(dir, "multi-cut.mp3")
+        processor.extractAudio(Uri.fromFile(song), multi,
+            MediaProcessor.trimPieces(5_000, listOf(Range(1_000, 2_000), Range(3_000, 4_000)), true),
+            ExportOptions(OutputFormat.MP3, 128)) {}
+        assertDuration(multi, 3_000)
     }
 
     @Test

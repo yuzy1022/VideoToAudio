@@ -49,6 +49,7 @@ import com.example.videotoaudio.MainViewModel
 import com.example.videotoaudio.OpenedMedia
 import com.example.videotoaudio.SaveMode
 import com.example.videotoaudio.media.ExportOptions
+import com.example.videotoaudio.media.MediaProcessor
 import com.example.videotoaudio.media.OutputFormat
 import com.example.videotoaudio.media.Range
 import kotlinx.coroutines.launch
@@ -142,9 +143,10 @@ private fun TrimEditor(vm: MainViewModel, media: OpenedMedia) {
     val key = media   // 덮어쓰기 후 다시 읽으면 상태 초기화
     val duration = media.meta.durationMs
     val isVideo = media.isVideo
-    var start by remember(key) { mutableLongStateOf(0L) }
-    var end by remember(key) { mutableLongStateOf(duration) }
+    // 선택 구간들 (여러 개 가능)
+    val segments = remember(key) { mutableStateListOf(Range(0, duration)) }
     var removeSelection by remember(key) { mutableStateOf(false) }
+    var separate by remember(key) { mutableStateOf(false) }
     var outName by remember(key) { mutableStateOf("${media.entry.baseName} (편집)") }
     var asked by remember(key) { mutableStateOf(SaveMode.NEW_FILE) }
     var confirmOverwrite by remember { mutableStateOf(false) }
@@ -155,22 +157,17 @@ private fun TrimEditor(vm: MainViewModel, media: OpenedMedia) {
         val srcKbps = if (duration > 0 && media.entry.sizeBytes > 0) (media.entry.sizeBytes * 8 / duration).toInt() else 0
         mutableStateOf(ExportOptions(f, f.bitrates.minByOrNull { kotlin.math.abs(it - srcKbps) }))
     }
+    // 결과로 남는 구간들
+    val pieces = remember(segments.toList(), removeSelection, duration) {
+        runCatching { MediaProcessor.trimPieces(duration, segments.toList(), removeSelection) }.getOrDefault(emptyList())
+    }
+    val resultMs = pieces.sumOf { (it.endMs ?: duration) - it.startMs }
+    val multiple = pieces.size > 1
+    val split = multiple && separate
     val outExt = if (isVideo) "mp4" else options.format.ext
-    val choice = resolveSaveMode(vm, media, outExt, asked)
-    val active = vm.playingUri == media.uri
-    val pos = if (active) vm.positionMs else 0L
+    val choice = if (split) SaveChoice(SaveMode.NEW_FILE, null) else resolveSaveMode(vm, media, outExt, asked)
 
     if (isVideo) VideoPreview(vm, media.uri, media.meta.aspect, media.entry.name)
-
-    Section("구간 선택") {
-        PlaybackBar(vm, media.uri, duration, media.entry.name)
-        HorizontalDivider()
-        RangeEditor(duration, start, end, pos) { s, e -> start = s; end = e }
-        OutlinedButton(onClick = { vm.playRange(media.uri, start, end) }, modifier = Modifier.fillMaxWidth()) {
-            Icon(Icons.Default.PlayArrow, null)
-            Text(if (isVideo) "  선택 구간 미리보기" else "  선택 구간 미리듣기")
-        }
-    }
 
     Section("자르기 방식") {
         SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
@@ -181,22 +178,61 @@ private fun TrimEditor(vm: MainViewModel, media: OpenedMedia) {
                 Text("선택 구간 삭제")
             }
         }
-        HintText(if (removeSelection) "선택한 부분을 잘라내고 앞뒤를 이어 붙입니다." else "선택한 부분만 남깁니다.")
+        HintText(
+            if (removeSelection) "선택한 구간들을 잘라내고 나머지를 남깁니다."
+            else "선택한 구간들만 남깁니다. 구간을 여러 개 추가할 수 있습니다.",
+        )
     }
 
-    val resultMs = if (removeSelection) duration - (end - start) else end - start
+    Section("구간 선택") {
+        SegmentsEditor(vm, media.uri, duration, segments, removeMode = removeSelection)
+    }
+
+    Section("결과") {
+        if (pieces.isEmpty()) {
+            HintText("남는 구간이 없습니다. 선택 범위를 확인하세요.", MaterialTheme.colorScheme.error)
+        } else {
+            Text(
+                "남는 구간 ${pieces.size}개 · 합계 ${formatTime(resultMs, true)}",
+                style = MaterialTheme.typography.bodyMedium,
+            )
+            pieces.forEachIndexed { i, r ->
+                HintText("${i + 1}. ${formatPrecise(r.startMs)} – ${formatPrecise(r.endMs ?: duration)}")
+            }
+        }
+        if (multiple) {
+            SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth().padding(top = 4.dp)) {
+                SegmentedButton(!separate, { separate = false }, SegmentedButtonDefaults.itemShape(0, 2)) {
+                    Text("하나로 합치기")
+                }
+                SegmentedButton(separate, { separate = true }, SegmentedButtonDefaults.itemShape(1, 2)) {
+                    Text("각각 저장 (${pieces.size}개)")
+                }
+            }
+            HintText(
+                if (separate) "남는 구간마다 따로 파일을 만듭니다: 이름 뒤에 (1), (2)… 가 붙습니다."
+                else "남는 구간들을 순서대로 이어 붙여 파일 하나로 만듭니다.",
+            )
+        }
+    }
+
     Section("저장") {
-        val overwritePossible = media.entry.canWrite && (if (isVideo) media.entry.ext == "mp4" else sourceFormat != null)
-        SaveModeSection(vm, media, outExt, asked, overwritePossible) {
-            asked = it
-            // 매번 지정에서 덮어쓰기를 고르면 원본 형식으로 맞춘다
-            if (it == SaveMode.OVERWRITE && !isVideo && sourceFormat != null && options.format != sourceFormat) {
-                options = ExportOptions(sourceFormat, sourceFormat.defaultBitrate)
+        if (split) {
+            HintText("여러 파일로 저장하므로 원본은 그대로 두고 새 파일로 저장합니다.")
+            SaveDestinationNote(vm)
+        } else {
+            val overwritePossible = media.entry.canWrite && (if (isVideo) media.entry.ext == "mp4" else sourceFormat != null)
+            SaveModeSection(vm, media, outExt, asked, overwritePossible) {
+                asked = it
+                // 매번 지정에서 덮어쓰기를 고르면 원본 형식으로 맞춘다
+                if (it == SaveMode.OVERWRITE && !isVideo && sourceFormat != null && options.format != sourceFormat) {
+                    options = ExportOptions(sourceFormat, sourceFormat.defaultBitrate)
+                }
             }
         }
         if (choice.mode == SaveMode.NEW_FILE) {
             OutlinedTextField(outName, { outName = it }, Modifier.fillMaxWidth(), label = { Text("저장할 파일 이름") },
-                suffix = { Text(".$outExt") }, singleLine = true)
+                suffix = { Text(if (split) " (1~${pieces.size}).$outExt" else ".$outExt") }, singleLine = true)
         }
         if (isVideo) {
             HintText("MP4(H.264·AAC)로 저장합니다. 구간 경계를 정확히 자르기 위해 영상을 다시 인코딩하므로 시간이 걸릴 수 있습니다.")
@@ -207,21 +243,27 @@ private fun TrimEditor(vm: MainViewModel, media: OpenedMedia) {
                 onFormat = { f -> options = ExportOptions(f, if (f.bitrates.isEmpty()) null else f.defaultBitrate) },
                 onBitrate = { options = options.copy(bitrateKbps = it) },
                 allowOriginal = true,
-                lockedFormat = if (vm.defaultSaveMode == null && asked == SaveMode.OVERWRITE) sourceFormat else null,
+                lockedFormat = if (!split && vm.defaultSaveMode == null && asked == SaveMode.OVERWRITE) sourceFormat else null,
             )
         }
     }
 
     val run = { mode: SaveMode ->
-        vm.trim(media, Range(start, end), removeSelection, options, mode, outName.ifBlank { "edited" })
+        vm.trim(media, segments.toList(), removeSelection, options, mode, outName.ifBlank { "edited" }, split)
     }
     FilledTonalButton(
         onClick = { if (choice.mode == SaveMode.OVERWRITE) confirmOverwrite = true else run(SaveMode.NEW_FILE) },
         modifier = Modifier.fillMaxWidth().height(52.dp),
-        enabled = end - start >= 100 && resultMs >= 100,
+        enabled = pieces.isNotEmpty() && resultMs >= 100,
     ) {
         Icon(Icons.Default.ContentCut, null)
-        Text(if (choice.mode == SaveMode.OVERWRITE) "  원본에 덮어쓰기" else "  새 파일로 저장")
+        Text(
+            when {
+                choice.mode == SaveMode.OVERWRITE -> "  원본에 덮어쓰기"
+                split -> "  ${pieces.size}개 파일로 저장"
+                else -> "  새 파일로 저장"
+            },
+        )
     }
     Spacer(Modifier.height(24.dp))
 
