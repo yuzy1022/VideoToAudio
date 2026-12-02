@@ -52,9 +52,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.core.content.IntentCompat
-import com.example.videotoaudio.ui.ConvertScreen
 import com.example.videotoaudio.ui.CreateMediaDocument
-import com.example.videotoaudio.ui.EditHubScreen
 import com.example.videotoaudio.ui.HomeScreen
 import com.example.videotoaudio.ui.JobDialog
 import com.example.videotoaudio.ui.LibraryScreen
@@ -62,6 +60,10 @@ import com.example.videotoaudio.ui.MergeScreen
 import com.example.videotoaudio.ui.SettingsScreen
 import com.example.videotoaudio.ui.TagEditorScreen
 import com.example.videotoaudio.ui.TrimScreen
+import com.example.videotoaudio.ui.clearFocusOnTapOutside
+import androidx.compose.foundation.layout.consumeWindowInsets
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.ui.platform.LocalFocusManager
 
 class MainActivity : ComponentActivity() {
 
@@ -95,11 +97,9 @@ class MainActivity : ComponentActivity() {
 
 private fun titleOf(screen: Screen) = when (screen) {
     Screen.HOME -> "미디어 편집기"
-    Screen.EDIT -> "미디어 편집"
     Screen.TRIM -> "자르기"
     Screen.MERGE -> "붙이기"
     Screen.TAGS -> "태그 편집"
-    Screen.CONVERT -> "영상 → 오디오 변환"
     Screen.LIBRARY -> "라이브러리"
     Screen.SETTINGS -> "설정"
 }
@@ -123,7 +123,9 @@ private fun App(vm: MainViewModel) {
     val screen = vm.screen
     BackHandler(enabled = vm.stack.size > 1 && screen != Screen.TAGS) { vm.back() }
 
-    Box(Modifier.fillMaxSize()) {
+    val focus = LocalFocusManager.current
+    // 입력란 밖을 누르면 입력을 확정하고 키보드를 내린다
+    Box(Modifier.fillMaxSize().clearFocusOnTapOutside(focus)) {
         val tagTarget = vm.tagTarget
         if (screen == Screen.TAGS && tagTarget != null) {
             TagEditorScreen(vm, tagTarget)
@@ -145,13 +147,12 @@ private fun App(vm: MainViewModel) {
                     )
                 },
             ) { padding ->
-                Surface(Modifier.padding(padding)) {
+                // 키보드가 열리면 그만큼 내용 영역을 줄여, 아래쪽 입력란도 스크롤로 보이게 한다
+                Surface(Modifier.padding(padding).consumeWindowInsets(padding).imePadding()) {
                     when (screen) {
                         Screen.HOME, Screen.TAGS -> HomeScreen(vm)
-                        Screen.EDIT -> EditHubScreen(vm)
                         Screen.TRIM -> TrimScreen(vm)
                         Screen.MERGE -> MergeScreen(vm)
-                        Screen.CONVERT -> ConvertScreen(vm)
                         Screen.LIBRARY -> LibraryScreen(vm)
                         Screen.SETTINGS -> SettingsScreen(vm)
                     }
@@ -192,12 +193,9 @@ private fun App(vm: MainViewModel) {
                             leadingContent = { Icon(icon, null) },
                             modifier = Modifier.clip(RoundedCornerShape(12.dp)).clickable { vm.incoming = null; action() },
                         )
-                    option("자르기", Icons.Default.ContentCut) { vm.open(Screen.EDIT); vm.openTrim(media) }
+                    option("자르기", Icons.Default.ContentCut) { vm.openTrim(media) }
                     option("태그 편집", Icons.Default.Sell) { vm.openTags(media) }
-                    if (media.isVideo) option("오디오로 변환", Icons.Default.AudioFile) {
-                        vm.selectVideo(media.uri)
-                        vm.open(Screen.CONVERT)
-                    }
+                    if (media.isVideo) option("오디오로 변환", Icons.Default.AudioFile) { vm.openTrim(media, toAudio = true) }
                 }
             },
             confirmButton = {},

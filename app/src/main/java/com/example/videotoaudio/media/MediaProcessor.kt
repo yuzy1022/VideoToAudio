@@ -140,6 +140,27 @@ class MediaProcessor(private val context: Context) {
     }
 
     /**
+     * 여러 파일(영상이면 소리만)을 순서대로 이어 [options] 형식의 오디오로 저장한다.
+     * M4A 는 바로 만들고, MP3·FLAC·WAV 는 고음질 M4A 로 이은 뒤 그 형식으로 변환한다.
+     */
+    suspend fun mergeAudio(sources: List<Uri>, output: File, options: ExportOptions, onProgress: (Int) -> Unit) {
+        require(sources.size >= 2) { "두 개 이상의 파일을 선택하세요" }
+        val items = sources.map { item(it, null, forceTranscode = true) }
+        val composition = Composition.Builder(EditedMediaItemSequence(items)).build()
+        if (options.format == OutputFormat.M4A) {
+            export(composition, output, reencode = true, onProgress, options.bitrateKbps ?: 256)
+            return
+        }
+        val temp = File(output.parentFile, output.nameWithoutExtension + ".merge.m4a")
+        try {
+            export(composition, temp, reencode = true, { onProgress(it / 2) }, 320)
+            extractAudio(Uri.fromFile(temp), output, emptyList(), options) { onProgress(50 + it / 2) }
+        } finally {
+            temp.delete()
+        }
+    }
+
+    /**
      * 영상 자르기·붙이기: [clips] 를 순서대로 이어 MP4(H.264 + AAC) 로 저장한다.
      * 화면 크기가 서로 다르면 첫 번째 영상 크기에 맞춰 비율을 유지한 채 넣는다(남는 부분은 검은 여백).
      * 구간 경계는 키프레임과 상관없이 정확하게 자르기 위해 다시 인코딩한다.

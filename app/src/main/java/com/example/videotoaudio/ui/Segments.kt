@@ -76,6 +76,9 @@ import com.example.videotoaudio.data.AudioTags
 import com.example.videotoaudio.media.OutputFormat
 import com.example.videotoaudio.media.Range
 import java.io.File
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.withStyle
 
 /**
  * 여러 구간 편집기.
@@ -96,7 +99,9 @@ fun SegmentsEditor(
     val primary = MaterialTheme.colorScheme.primary
     val dim = MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)
     val track = MaterialTheme.colorScheme.surfaceVariant
-    val cursor = MaterialTheme.colorScheme.error
+    val cursor = MaterialTheme.colorScheme.onSurface
+    val startTint = startColor()
+    val endTint = endColor()
 
     DisposableEffect(uri) { onDispose { vm.pause() } }
 
@@ -135,6 +140,14 @@ fun SegmentsEditor(
             val x1 = (r.endMs ?: durationMs) / d * size.width
             drawRect(if (i == selected) primary else dim, Offset(x0, 0f), Size((x1 - x0).coerceAtLeast(2f), size.height))
         }
+        // 선택한 구간의 시작(초록)·끝(주황) 표시
+        segments.getOrNull(selected)?.let { r ->
+            val w = 3.dp.toPx()
+            val x0 = r.startMs / d * size.width
+            val x1 = (r.endMs ?: durationMs) / d * size.width
+            drawRect(startTint, Offset((x0 - w / 2).coerceIn(0f, size.width - w), 0f), Size(w, size.height))
+            drawRect(endTint, Offset((x1 - w / 2).coerceIn(0f, size.width - w), 0f), Size(w, size.height))
+        }
         if (active) {
             val x = pos / d * size.width
             drawRect(cursor, Offset(x - 1f, 0f), Size(2f, size.height))
@@ -159,7 +172,14 @@ fun SegmentsEditor(
         ) {
             Text("${i + 1}", style = MaterialTheme.typography.labelLarge, modifier = Modifier.width(20.dp))
             Column(Modifier.weight(1f)) {
-                Text("${formatPrecise(r.startMs)} – ${formatPrecise(end)}", style = MaterialTheme.typography.bodyMedium)
+                Text(
+                    buildAnnotatedString {
+                        withStyle(SpanStyle(color = startTint)) { append(formatPrecise(r.startMs)) }
+                        append(" – ")
+                        withStyle(SpanStyle(color = endTint)) { append(formatPrecise(end)) }
+                    },
+                    style = MaterialTheme.typography.bodyMedium,
+                )
                 Text("길이 ${formatTime(end - r.startMs, true)}", style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant)
             }

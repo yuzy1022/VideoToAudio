@@ -272,7 +272,7 @@ private fun Field(
     OutlinedTextField(
         value = value,
         onValueChange = onChange,
-        modifier = modifier,
+        modifier = modifier.focusArea(),
         label = { Text(label) },
         singleLine = singleLine,
         minLines = minLines,

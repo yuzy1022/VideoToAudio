@@ -172,8 +172,7 @@ fun LibraryScreen(vm: MainViewModel) {
                             scope.launch { vm.openMedia(e)?.let(vm::openTags) }
                         }
                         if (e.isVideo) entry("오디오로 변환", Icons.Default.AudioFile) {
-                            vm.selectVideo(e.uri)
-                            vm.open(Screen.CONVERT)
+                            scope.launch { vm.openMedia(e)?.let { vm.openTrim(it, toAudio = true) } }
                         }
                         entry("공유", Icons.Default.Share) { shareEntry(vm.getApplication(), e) }
                         if (e.canRename) entry("이름 변경", Icons.Default.DriveFileRenameOutline) { renaming = e }

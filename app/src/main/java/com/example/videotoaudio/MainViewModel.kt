@@ -29,7 +29,6 @@ import com.example.videotoaudio.media.MediaProcessor.Companion.toJpeg
 import com.example.videotoaudio.media.OutputFormat
 import com.example.videotoaudio.media.Range
 import com.example.videotoaudio.media.VideoClip
-import com.example.videotoaudio.media.VideoInfo
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
@@ -41,7 +40,7 @@ import java.io.File
 import kotlin.coroutines.cancellation.CancellationException
 
 /** 화면 */
-enum class Screen { HOME, EDIT, TRIM, MERGE, TAGS, CONVERT, LIBRARY, SETTINGS }
+enum class Screen { HOME, TRIM, MERGE, TAGS, LIBRARY, SETTINGS }
 
 /** 진행 중인 변환/편집 작업 */
 data class JobState(val label: String, val progress: Int)
@@ -54,6 +53,9 @@ data class OpenedMedia(val entry: MediaEntry, val meta: MediaMeta) {
     val uri: Uri get() = entry.uri
     val isVideo: Boolean get() = entry.isVideo || (meta.hasVideo && !entry.mime.orEmpty().startsWith("audio/"))
 }
+
+/** 결과 파일 하나의 이름과 태그 (title 등이 비어 있으면 넣지 않음) */
+data class PieceMeta(val name: String, val title: String, val artist: String, val album: String)
 
 /** 태그 편집 대상: 원본과 앱 캐시에 만든 작업 사본 */
 data class TagTarget(val media: OpenedMedia, val work: File)
@@ -165,18 +167,13 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     // ── 편집 대상 ─────────────────────────────────────────
     var trimTarget by mutableStateOf<OpenedMedia?>(null)
         private set
+    /** 자르기 화면을 '오디오로 저장'이 켜진 상태로 열지 (라이브러리·공유의 '오디오로 변환') */
+    var trimToAudio by mutableStateOf(false)
+        private set
     var tagTarget by mutableStateOf<TagTarget?>(null)
         private set
     /** 다른 앱에서 '공유'로 받은 파일 → 무엇을 할지 묻는다 */
     var incoming by mutableStateOf<OpenedMedia?>(null)
-
-    // ── 변환 상태 ─────────────────────────────────────────
-    var videoUri by mutableStateOf<Uri?>(null)
-        private set
-    var videoInfo by mutableStateOf<VideoInfo?>(null)
-        private set
-    var videoFrame by mutableStateOf<Bitmap?>(null)
-        private set
 
     // ── 플레이어 ─────────────────────────────────────────
     val player: ExoPlayer = ExoPlayer.Builder(app).build()
@@ -431,38 +428,11 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         return "원본 파일을 덮어썼습니다: ${media.entry.name}"
     }
 
-    // ── 1. 비디오 → 오디오 ───────────────────────────────
+    // ── 영상 → 오디오 출력 설정 ─────────────────────────
 
-    fun selectVideo(uri: Uri) {
-        videoUri = uri
-        videoInfo = null
-        videoFrame = null
-        viewModelScope.launch {
-            try {
-                val name = withContext(Dispatchers.IO) { MediaFiles.displayName(ctx, uri) } ?: "video"
-                val info = withContext(Dispatchers.IO) { MediaProcessor.readVideoInfo(ctx, uri, name) }
-                videoInfo = info
-                if (!info.hasAudio) toast("이 비디오에는 오디오 트랙이 없습니다")
-                loadFrame(info.durationMs / 10)
-            } catch (e: Exception) {
-                videoUri = null
-                toast("비디오를 열 수 없습니다: ${e.message}")
-            }
-        }
-    }
-
-    fun clearVideo() {
-        if (playingUri == videoUri) stopPlayback()
-        videoUri = null
-        videoInfo = null
-        videoFrame = null
-    }
-
-    fun loadFrame(timeMs: Long) {
-        val uri = videoUri ?: return
-        viewModelScope.launch {
-            videoFrame = withContext(Dispatchers.IO) { MediaProcessor.frameAt(ctx, uri, timeMs) }
-        }
+    /** 영상의 한 장면 (커버 미리보기용) */
+    suspend fun frameAt(uri: Uri, timeMs: Long): Bitmap? = withContext(Dispatchers.IO) {
+        MediaProcessor.frameAt(ctx, uri, timeMs)
     }
 
     // 마지막으로 고른 형식·비트레이트를 기억 (bitrate = null: M4A 원본 복사)
@@ -495,22 +465,6 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     fun selectBitrate(kbps: Int?) {
         exportOptions = exportOptions.copy(bitrateKbps = kbps)
         prefs.edit().putInt("bitrate_${exportOptions.format.name}", kbps ?: 0).apply()
-    }
-
-    /** [ranges] 가 비어 있으면 전체, 여러 개면 목록 순서대로 이어 붙여 하나의 파일로 만든다. */
-    fun convert(outName: String, ranges: List<Range>, tags: AudioTags, useFrameAsCover: Boolean) {
-        val uri = videoUri ?: return
-        val cover = if (useFrameAsCover) videoFrame?.toJpeg() else null
-        val options = exportOptions
-        pause()
-        runJob("${options.format.label}로 변환 중") { progress ->
-            val out = outFile(outName, options.format.ext)
-            processor.extractAudio(uri, out, ranges, options, progress)
-            withContext(Dispatchers.IO) {
-                runCatching { TagManager.write(out, tags.copy(cover = cover, coverMime = cover?.let { "image/jpeg" })) }
-            }
-            deliver(out, null)
-        }
     }
 
     // ── 2. 태그 편집 ─────────────────────────────────────
@@ -572,62 +526,102 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     // ── 3. 자르기 / 붙이기 ────────────────────────────────
 
-    fun openTrim(media: OpenedMedia?) {
+    fun openTrim(media: OpenedMedia?, toAudio: Boolean = false) {
         pause()
         trimTarget = media
+        trimToAudio = toAudio && media?.isVideo == true
         open(Screen.TRIM)
     }
 
+    /** 원본 정보로 만든 기본 이름·태그 */
+    fun defaultPieceMeta(media: OpenedMedia, name: String) =
+        PieceMeta(name, name, media.meta.artist.orEmpty(), media.meta.album.orEmpty())
+
     /**
-     * 자르기. 오디오는 [options] 형식으로, 영상은 MP4 로 저장한다.
-     * [selections]: 선택 구간들. [removeSelection] 이면 선택 구간들을 빼고 남은 부분을 쓴다.
-     * [separate] 이면 남는 구간마다 따로 파일을 만들고(새 파일로만), 아니면 하나로 이어 붙인다.
-     * [mode] = OVERWRITE 면 원본 파일을 교체한다 (원본과 같은 형식, 하나로 합칠 때만).
+     * 자르기.
+     * - 결과 형식: 오디오 원본이거나 [toAudio] 면 [options] 형식의 오디오, 아니면 MP4 영상.
+     * - [selections]: 선택 구간들. [removeSelection] 이면 선택 구간들을 빼고 남은 부분을 쓴다.
+     * - [pieces]: 결과 파일마다 이름·태그. 하나면 남는 구간을 모두 이어 붙인 파일 하나,
+     *   여러 개면 남는 구간마다 따로 파일을 만든다(새 파일로만).
+     * - [mode] = OVERWRITE 면 원본 파일을 교체한다 (원본과 같은 형식, 파일 하나일 때만. 태그는 원본 유지).
+     * - [coverAtMs]: 영상 → 오디오일 때 커버로 쓸 장면 위치 (null 이면 커버 없음).
      */
     fun trim(
         media: OpenedMedia,
         selections: List<Range>,
         removeSelection: Boolean,
         options: ExportOptions,
+        toAudio: Boolean,
         mode: SaveMode,
-        outName: String,
-        separate: Boolean = false,
+        pieces: List<PieceMeta>,
+        coverAtMs: Long? = null,
     ) {
         pause()
         val duration = media.meta.durationMs
-        runJob(if (removeSelection) "구간 삭제 중" else "자르는 중") { progress ->
-            val pieces = MediaProcessor.trimPieces(duration, selections, removeSelection)
-            val ext = if (media.isVideo) "mp4" else options.format.ext
-            if (separate && pieces.size > 1) {
+        val audioOut = !media.isVideo || toAudio
+        val label = when {
+            media.isVideo && toAudio -> "오디오로 변환 중"
+            removeSelection -> "구간 삭제 중"
+            else -> "자르는 중"
+        }
+        runJob(label) { progress ->
+            val ranges = MediaProcessor.trimPieces(duration, selections, removeSelection)
+            val ext = if (audioOut) options.format.ext else "mp4"
+            val cover = if (media.isVideo && toAudio && coverAtMs != null) frameCover(media.uri, coverAtMs) else null
+            if (pieces.size > 1) {
+                require(pieces.size == ranges.size) { "구간 수가 맞지 않습니다" }
                 require(mode == SaveMode.NEW_FILE) { "여러 파일로 나눌 때는 새 파일로만 저장할 수 있습니다" }
                 val messages = mutableListOf<String?>()
-                pieces.forEachIndexed { i, piece ->
-                    val name = "$outName (${i + 1})"
-                    val out = outFile(name, ext)
-                    val part: (Int) -> Unit = { p -> progress((i * 100 + p) / pieces.size) }
-                    render(media, listOf(piece), out, options, name, part)
+                ranges.forEachIndexed { i, range ->
+                    val meta = pieces[i]
+                    val out = outFile(meta.name, ext)
+                    val part: (Int) -> Unit = { p -> progress((i * 100 + p) / ranges.size) }
+                    render(media, listOf(range), out, options, audioOut, meta, cover, part)
                     messages += deliver(out, media.uri)
                 }
                 val auto = messages.filterNotNull()
-                if (auto.size == pieces.size) "${pieces.size}개 파일로 저장했습니다 (${AppSettings.folderLabel(autoFolder)})"
+                if (auto.size == ranges.size) "${ranges.size}개 파일로 저장했습니다 (${AppSettings.folderLabel(autoFolder)})"
                 else auto.lastOrNull()
             } else {
-                if (mode == SaveMode.OVERWRITE) require(canOverwrite(media, ext)) { "이 파일은 덮어쓸 수 없습니다" }
-                val out = outFile(if (mode == SaveMode.OVERWRITE) media.entry.baseName else outName, ext)
-                render(media, pieces, out, options, if (mode == SaveMode.OVERWRITE) null else outName, progress)
+                val overwrite = mode == SaveMode.OVERWRITE
+                if (overwrite) require(canOverwrite(media, ext)) { "이 파일은 덮어쓸 수 없습니다" }
+                val meta = pieces.first()
+                val out = outFile(if (overwrite) media.entry.baseName else meta.name, ext)
+                render(media, ranges, out, options, audioOut, if (overwrite) null else meta, cover, progress)
                 saveEdit(out, media, mode)
             }
         }
     }
 
-    /** [ranges] 를 이어 붙여 [out] 에 만든다. [title] 이 null 이면 원본 제목 유지 */
-    private suspend fun render(media: OpenedMedia, ranges: List<Range>, out: File, options: ExportOptions, title: String?, progress: (Int) -> Unit) {
-        if (media.isVideo) {
-            processor.editVideo(ranges.map { clipOf(media, it) }, out, progress)
-            copyVideoTitle(media, out, title)
-        } else {
-            processor.extractAudio(media.uri, out, ranges, options, progress)
-            copyAudioTags(media, out) { if (title == null) it else it.copy(title = title) }
+    /**
+     * [ranges] 를 이어 붙여 [out] 에 만든다.
+     * [meta] 가 null 이면 원본 태그 그대로, 아니면 그 제목·아티스트·앨범으로 바꾼다.
+     */
+    private suspend fun render(
+        media: OpenedMedia,
+        ranges: List<Range>,
+        out: File,
+        options: ExportOptions,
+        audioOut: Boolean,
+        meta: PieceMeta?,
+        cover: ByteArray?,
+        progress: (Int) -> Unit,
+    ) {
+        when {
+            !audioOut -> {
+                processor.editVideo(ranges.map { clipOf(media, it) }, out, progress)
+                writeBasicTags(out, meta ?: defaultPieceMeta(media, media.meta.title.orEmpty()), null)
+            }
+            media.isVideo -> {
+                processor.extractAudio(media.uri, out, ranges, options, progress)
+                writeBasicTags(out, meta ?: defaultPieceMeta(media, media.meta.title.orEmpty()), cover)
+            }
+            else -> {
+                processor.extractAudio(media.uri, out, ranges, options, progress)
+                copyAudioTags(media, out) {
+                    if (meta == null) it else it.copy(title = meta.title, artist = meta.artist, album = meta.album)
+                }
+            }
         }
     }
 
@@ -645,29 +639,39 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             }
         }
 
-    /** 영상 결과물에 제목·아티스트 등 기본 정보를 넣는다 (Transformer 는 메타데이터를 옮기지 않음) */
-    private suspend fun copyVideoTitle(src: OpenedMedia, out: File, newTitle: String?) = withContext(Dispatchers.IO) {
-        val m = src.meta
-        val title = newTitle ?: m.title.orEmpty()
-        if (title.isBlank() && m.artist == null && m.album == null) return@withContext
-        runCatching { TagManager.write(out, AudioTags(title = title, artist = m.artist.orEmpty(), album = m.album.orEmpty())) }
+    /** 제목·아티스트·앨범(+커버)을 넣는다 (Transformer 는 메타데이터를 옮기지 않음) */
+    private suspend fun writeBasicTags(out: File, meta: PieceMeta, cover: ByteArray?) = withContext(Dispatchers.IO) {
+        if (meta.title.isBlank() && meta.artist.isBlank() && meta.album.isBlank() && cover == null) return@withContext
+        if (!TagManager.isSupported(out)) return@withContext
+        runCatching {
+            TagManager.write(
+                out,
+                AudioTags(title = meta.title, artist = meta.artist, album = meta.album, cover = cover, coverMime = cover?.let { "image/jpeg" }),
+            )
+        }
     }
 
-    /** 붙이기: 모두 영상이면 MP4, 모두 오디오면 M4A */
-    fun merge(items: List<OpenedMedia>, outName: String) {
+    /**
+     * 붙이기.
+     * - 모두 영상이고 [toAudio] 가 아니면 MP4 영상
+     * - 그 밖에는 [options] 형식의 오디오 (영상과 오디오를 섞을 수 있다. 영상은 소리만 쓴다)
+     */
+    fun merge(items: List<OpenedMedia>, outName: String, toAudio: Boolean, options: ExportOptions) {
         pause()
-        runJob("붙이는 중") { progress ->
+        val video = items.all { it.isVideo } && !toAudio
+        runJob(if (video || items.none { it.isVideo }) "붙이는 중" else "붙여서 오디오로 변환 중") { progress ->
             require(items.size >= 2) { "두 개 이상의 파일을 선택하세요" }
-            val video = items.first().isVideo
-            require(items.all { it.isVideo == video }) { "영상과 오디오는 섞어서 붙일 수 없습니다" }
-            val out = outFile(outName, if (video) "mp4" else "m4a")
+            val first = items.first()
             if (video) {
+                val out = outFile(outName, "mp4")
                 processor.editVideo(items.map { clipOf(it, null) }, out, progress)
-                copyVideoTitle(items.first(), out, outName)
-            } else {
-                processor.merge(items.map { it.uri to null }, out, progress)
-                copyAudioTags(items.first(), out) { it.copy(title = outName, track = "") }
+                writeBasicTags(out, defaultPieceMeta(first, outName), null)
+                return@runJob deliver(out, null)
             }
+            val out = outFile(outName, options.format.ext)
+            processor.mergeAudio(items.map { it.uri }, out, options, progress)
+            if (first.isVideo) writeBasicTags(out, defaultPieceMeta(first, outName), null)
+            else copyAudioTags(first, out) { it.copy(title = outName, track = "") }
             deliver(out, null)
         }
     }

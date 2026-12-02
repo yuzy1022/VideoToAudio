@@ -17,7 +17,7 @@ import androidx.compose.material.icons.filled.ArrowUpward
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ContentCut
 import androidx.compose.material.icons.filled.FileOpen
-import androidx.compose.material.icons.filled.MergeType
+import androidx.compose.material.icons.automirrored.filled.MergeType
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -53,6 +53,27 @@ import com.example.videotoaudio.media.MediaProcessor
 import com.example.videotoaudio.media.OutputFormat
 import com.example.videotoaudio.media.Range
 import kotlinx.coroutines.launch
+import com.example.videotoaudio.PieceMeta
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material.icons.filled.AudioFile
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.OutlinedCard
+import androidx.compose.material3.Slider
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.text.input.ImeAction
 
 /** 저장 방법 결정 결과 */
 data class SaveChoice(val mode: SaveMode, val note: String?)
@@ -147,16 +168,26 @@ private fun TrimEditor(vm: MainViewModel, media: OpenedMedia) {
     val segments = remember(key) { mutableStateListOf(Range(0, duration)) }
     var removeSelection by remember(key) { mutableStateOf(false) }
     var separate by remember(key) { mutableStateOf(false) }
+    var perFile by remember(key) { mutableStateOf(false) }
+    var toAudio by remember(key) { mutableStateOf(isVideo && vm.trimToAudio) }
     var outName by remember(key) { mutableStateOf("${media.entry.baseName} (편집)") }
     var asked by remember(key) { mutableStateOf(SaveMode.NEW_FILE) }
     var confirmOverwrite by remember { mutableStateOf(false) }
-    // 오디오: 원본과 같은 형식·비슷한 비트레이트를 기본값으로
-    val sourceFormat = remember(key) { OutputFormat.entries.firstOrNull { it.ext == media.entry.ext } }
-    var options by remember(key) {
+    // 영상 → 오디오: 커버로 쓸 장면
+    var useCover by remember(key) { mutableStateOf(true) }
+    var coverAt by remember(key) { mutableLongStateOf(duration / 10) }
+    // 파일마다 따로 지정한 이름·태그 (지정하지 않은 칸은 기본값)
+    val custom = remember(key) { mutableStateListOf<PieceMeta?>() }
+    // 오디오 원본: 같은 형식·비슷한 비트레이트를 기본값으로
+    val sourceFormat = remember(key) { if (isVideo) null else OutputFormat.entries.firstOrNull { it.ext == media.entry.ext } }
+    var audioOptions by remember(key) {
         val f = sourceFormat ?: OutputFormat.M4A
         val srcKbps = if (duration > 0 && media.entry.sizeBytes > 0) (media.entry.sizeBytes * 8 / duration).toInt() else 0
         mutableStateOf(ExportOptions(f, f.bitrates.minByOrNull { kotlin.math.abs(it - srcKbps) }))
     }
+    // 영상 → 오디오는 마지막으로 고른 형식을 기억한다
+    val options = if (isVideo) vm.exportOptions else audioOptions
+    val audioOut = !isVideo || toAudio
     // 결과로 남는 구간들
     val pieces = remember(segments.toList(), removeSelection, duration) {
         runCatching { MediaProcessor.trimPieces(duration, segments.toList(), removeSelection) }.getOrDefault(emptyList())
@@ -164,10 +195,34 @@ private fun TrimEditor(vm: MainViewModel, media: OpenedMedia) {
     val resultMs = pieces.sumOf { (it.endMs ?: duration) - it.startMs }
     val multiple = pieces.size > 1
     val split = multiple && separate
-    val outExt = if (isVideo) "mp4" else options.format.ext
+    val outExt = if (audioOut) options.format.ext else "mp4"
     val choice = if (split) SaveChoice(SaveMode.NEW_FILE, null) else resolveSaveMode(vm, media, outExt, asked)
+    fun defaultMeta(i: Int) = vm.defaultPieceMeta(media, "${outName.ifBlank { "edited" }} (${i + 1})")
+    fun metaOf(i: Int) = custom.getOrNull(i) ?: defaultMeta(i)
+    fun setMeta(i: Int, m: PieceMeta) {
+        while (custom.size <= i) custom.add(null)
+        custom[i] = m
+    }
 
     if (isVideo) VideoPreview(vm, media.uri, media.meta.aspect, media.entry.name)
+
+    if (isVideo) {
+        Section("결과 형식") {
+            SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
+                SegmentedButton(!toAudio, { toAudio = false }, SegmentedButtonDefaults.itemShape(0, 2)) { Text("영상 (MP4)") }
+                SegmentedButton(toAudio, { toAudio = true }, SegmentedButtonDefaults.itemShape(1, 2), enabled = media.meta.hasAudio) {
+                    Text("오디오로 변환")
+                }
+            }
+            HintText(
+                when {
+                    !media.meta.hasAudio -> "이 영상에는 소리가 없어 오디오로 변환할 수 없습니다."
+                    toAudio -> "고른 구간의 소리만 M4A·MP3·FLAC·WAV 오디오로 저장합니다."
+                    else -> "MP4(H.264·AAC)로 저장합니다. 구간 경계를 정확히 자르기 위해 다시 인코딩하므로 시간이 걸릴 수 있습니다."
+                },
+            )
+        }
+    }
 
     Section("자르기 방식") {
         SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
@@ -210,9 +265,19 @@ private fun TrimEditor(vm: MainViewModel, media: OpenedMedia) {
                 }
             }
             HintText(
-                if (separate) "남는 구간마다 따로 파일을 만듭니다: 이름 뒤에 (1), (2)… 가 붙습니다."
+                if (separate) "남는 구간마다 따로 파일을 만듭니다."
                 else "남는 구간들을 순서대로 이어 붙여 파일 하나로 만듭니다.",
             )
+        }
+    }
+
+    if (isVideo && toAudio && media.meta.hasVideo) {
+        Section("커버 이미지") {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Checkbox(useCover, { useCover = it })
+                Text("영상 장면을 커버 이미지로 사용")
+            }
+            if (useCover) CoverFramePicker(vm, media.uri, duration, coverAt) { coverAt = it }
         }
     }
 
@@ -221,46 +286,77 @@ private fun TrimEditor(vm: MainViewModel, media: OpenedMedia) {
             HintText("여러 파일로 저장하므로 원본은 그대로 두고 새 파일로 저장합니다.")
             SaveDestinationNote(vm)
         } else {
-            val overwritePossible = media.entry.canWrite && (if (isVideo) media.entry.ext == "mp4" else sourceFormat != null)
+            val overwritePossible = media.entry.canWrite && (if (audioOut) sourceFormat != null else media.entry.ext == "mp4")
             SaveModeSection(vm, media, outExt, asked, overwritePossible) {
                 asked = it
                 // 매번 지정에서 덮어쓰기를 고르면 원본 형식으로 맞춘다
-                if (it == SaveMode.OVERWRITE && !isVideo && sourceFormat != null && options.format != sourceFormat) {
-                    options = ExportOptions(sourceFormat, sourceFormat.defaultBitrate)
+                if (it == SaveMode.OVERWRITE && sourceFormat != null && audioOptions.format != sourceFormat) {
+                    audioOptions = ExportOptions(sourceFormat, sourceFormat.defaultBitrate)
                 }
             }
         }
-        if (choice.mode == SaveMode.NEW_FILE) {
-            OutlinedTextField(outName, { outName = it }, Modifier.fillMaxWidth(), label = { Text("저장할 파일 이름") },
-                suffix = { Text(if (split) " (1~${pieces.size}).$outExt" else ".$outExt") }, singleLine = true)
-        }
-        if (isVideo) {
-            HintText("MP4(H.264·AAC)로 저장합니다. 구간 경계를 정확히 자르기 위해 영상을 다시 인코딩하므로 시간이 걸릴 수 있습니다.")
-        } else {
+        if (audioOut) {
             Text("출력 형식", style = MaterialTheme.typography.labelLarge, modifier = Modifier.padding(top = 4.dp))
             FormatPicker(
                 options, resultMs,
-                onFormat = { f -> options = ExportOptions(f, if (f.bitrates.isEmpty()) null else f.defaultBitrate) },
-                onBitrate = { options = options.copy(bitrateKbps = it) },
+                onFormat = { f ->
+                    if (isVideo) vm.selectFormat(f)
+                    else audioOptions = ExportOptions(f, if (f.bitrates.isEmpty()) null else f.defaultBitrate)
+                },
+                onBitrate = { if (isVideo) vm.selectBitrate(it) else audioOptions = audioOptions.copy(bitrateKbps = it) },
                 allowOriginal = true,
                 lockedFormat = if (!split && vm.defaultSaveMode == null && asked == SaveMode.OVERWRITE) sourceFormat else null,
             )
         }
+        if (split) {
+            Text("파일 이름·태그", style = MaterialTheme.typography.labelLarge, modifier = Modifier.padding(top = 4.dp))
+            SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
+                SegmentedButton(!perFile, { perFile = false }, SegmentedButtonDefaults.itemShape(0, 2)) { Text("끝에 번호 붙이기") }
+                SegmentedButton(perFile, { perFile = true }, SegmentedButtonDefaults.itemShape(1, 2)) { Text("파일마다 지정") }
+            }
+            if (!perFile) {
+                TextInput("저장할 파일 이름", outName, suffix = " (1~${pieces.size}).$outExt") { outName = it }
+                HintText("이름 뒤에 (1), (2)… 가 붙고, 제목도 같은 이름이 됩니다. 아티스트·앨범은 원본 것을 씁니다.")
+            } else {
+                pieces.forEachIndexed { i, r ->
+                    PieceMetaEditor(
+                        index = i,
+                        range = "${formatPrecise(r.startMs)} – ${formatPrecise(r.endMs ?: duration)}",
+                        meta = metaOf(i),
+                        ext = outExt,
+                        onPlay = { vm.playRange(media.uri, r.startMs, r.endMs ?: duration) },
+                    ) { setMeta(i, it) }
+                }
+                TextButton(onClick = { custom.clear() }) { Text("모두 기본값으로") }
+            }
+        } else if (choice.mode == SaveMode.NEW_FILE) {
+            TextInput("저장할 파일 이름", outName, suffix = ".$outExt") { outName = it }
+        }
     }
 
     val run = { mode: SaveMode ->
-        vm.trim(media, segments.toList(), removeSelection, options, mode, outName.ifBlank { "edited" }, split)
+        val name = outName.ifBlank { "edited" }
+        val metas = when {
+            !split -> listOf(vm.defaultPieceMeta(media, name))
+            perFile -> pieces.indices.map { i -> metaOf(i).let { it.copy(name = it.name.ifBlank { defaultMeta(i).name }) } }
+            else -> pieces.indices.map { defaultMeta(it) }
+        }
+        vm.trim(
+            media, segments.toList(), removeSelection, options, toAudio, mode, metas,
+            coverAtMs = if (useCover && media.meta.hasVideo) coverAt else null,
+        )
     }
     FilledTonalButton(
         onClick = { if (choice.mode == SaveMode.OVERWRITE) confirmOverwrite = true else run(SaveMode.NEW_FILE) },
         modifier = Modifier.fillMaxWidth().height(52.dp),
-        enabled = pieces.isNotEmpty() && resultMs >= 100,
+        enabled = pieces.isNotEmpty() && resultMs >= 100 && (!audioOut || media.meta.hasAudio),
     ) {
-        Icon(Icons.Default.ContentCut, null)
+        Icon(if (isVideo && toAudio) Icons.Default.AudioFile else Icons.Default.ContentCut, null)
         Text(
             when {
                 choice.mode == SaveMode.OVERWRITE -> "  원본에 덮어쓰기"
                 split -> "  ${pieces.size}개 파일로 저장"
+                isVideo && toAudio -> "  ${options.format.label}로 변환"
                 else -> "  새 파일로 저장"
             },
         )
@@ -274,28 +370,93 @@ private fun TrimEditor(vm: MainViewModel, media: OpenedMedia) {
     }
 }
 
+/** 각각 저장할 때 파일 하나의 이름·태그 입력 */
+@Composable
+private fun PieceMetaEditor(
+    index: Int,
+    range: String,
+    meta: PieceMeta,
+    ext: String,
+    onPlay: () -> Unit,
+    onChange: (PieceMeta) -> Unit,
+) {
+    OutlinedCard(Modifier.fillMaxWidth()) {
+        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("${index + 1}번 파일", style = MaterialTheme.typography.titleSmall)
+                Spacer(Modifier.width(8.dp))
+                Text(range, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.weight(1f))
+                IconButton(onClick = onPlay) { Icon(Icons.Default.PlayArrow, "구간 미리듣기") }
+            }
+            // 제목을 따로 고치지 않았으면 이름을 바꿀 때 제목도 같이 바꾼다
+            TextInput("파일 이름", meta.name, suffix = ".$ext") {
+                onChange(meta.copy(name = it, title = if (meta.title == meta.name) it else meta.title))
+            }
+            TextInput("제목", meta.title) { onChange(meta.copy(title = it)) }
+            TextInput("아티스트", meta.artist) { onChange(meta.copy(artist = it)) }
+            TextInput("앨범", meta.album) { onChange(meta.copy(album = it)) }
+        }
+    }
+}
+
+/** 영상의 한 장면을 골라 커버로 쓴다: 미리보기 + 위치 슬라이더 */
+@Composable
+fun CoverFramePicker(vm: MainViewModel, uri: android.net.Uri, durationMs: Long, timeMs: Long, onTime: (Long) -> Unit) {
+    var dragging by remember { mutableStateOf<Float?>(null) }
+    var frame by remember(uri) { mutableStateOf<android.graphics.Bitmap?>(null) }
+    LaunchedEffect(uri, timeMs) { frame = vm.frameAt(uri, timeMs) }
+    Box(
+        Modifier.fillMaxWidth().aspectRatio(16f / 9f).clip(RoundedCornerShape(12.dp)).background(Color.Black),
+        contentAlignment = Alignment.Center,
+    ) {
+        frame?.let { Image(it.asImageBitmap(), null, Modifier.fillMaxSize(), contentScale = ContentScale.Fit) }
+            ?: Text("미리보기 불러오는 중…", color = Color.White)
+    }
+    val shown = dragging?.toLong() ?: timeMs
+    Text("장면 위치: ${formatTime(shown)}", style = MaterialTheme.typography.bodySmall)
+    Slider(
+        value = shown.toFloat(),
+        onValueChange = { dragging = it },
+        onValueChangeFinished = { dragging?.let { onTime(it.toLong()) }; dragging = null },
+        valueRange = 0f..durationMs.coerceAtLeast(1).toFloat(),
+    )
+}
+
+/** 한 줄 입력란 (다른 곳을 누르면 확정되고 키보드가 내려간다) */
+@Composable
+fun TextInput(label: String, value: String, modifier: Modifier = Modifier.fillMaxWidth(), suffix: String? = null, placeholder: String? = null, onChange: (String) -> Unit) {
+    val focus = LocalFocusManager.current
+    OutlinedTextField(
+        value, onChange, modifier.focusArea(),
+        label = { Text(label) },
+        placeholder = placeholder?.let { { Text(it) } },
+        suffix = suffix?.let { { Text(it) } },
+        singleLine = true,
+        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+        keyboardActions = KeyboardActions(onDone = { focus.clearFocus() }),
+    )
+}
+
 // ── 붙이기 ──────────────────────────────────────────────
 
 @Composable
 fun MergeScreen(vm: MainViewModel) {
     val selected = remember { mutableStateListOf<OpenedMedia>() }
     var outName by rememberSaveable { mutableStateOf("") }
+    var toAudio by rememberSaveable { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
-    val isVideo = selected.firstOrNull()?.isVideo
     val pick = rememberMediaPicker(vm, "붙일 파일 추가", multiple = true) { list ->
-        scope.launch {
-            for (e in list) {
-                val m = vm.openMedia(e) ?: continue
-                val first = selected.firstOrNull()
-                if (first != null && first.isVideo != m.isVideo) {
-                    vm.toast("영상과 오디오는 섞어서 붙일 수 없습니다: ${e.name}")
-                    continue
-                }
-                selected.add(m)
-            }
-        }
+        scope.launch { for (e in list) vm.openMedia(e)?.let { selected.add(it) } }
     }
     DisposableEffect(Unit) { onDispose { vm.pause() } }
+    val allVideo = selected.isNotEmpty() && selected.all { it.isVideo }
+    val anyVideo = selected.any { it.isVideo }
+    val mixed = anyVideo && !allVideo
+    val audioOut = !allVideo || toAudio
+    val options = vm.exportOptions
+    val ext = if (audioOut) options.format.ext else "mp4"
+    val defaultName = if (audioOut) "합친 오디오" else "합친 영상"
 
     Column(
         Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
@@ -303,7 +464,7 @@ fun MergeScreen(vm: MainViewModel) {
     ) {
         Section("붙일 순서 (${selected.size}개 · 총 ${formatTime(selected.sumOf { it.meta.durationMs })})") {
             if (selected.isEmpty()) {
-                HintText("파일을 추가하세요. 영상끼리 또는 오디오끼리 붙일 수 있고, 같은 파일을 여러 번 넣을 수도 있습니다.")
+                HintText("파일을 추가하세요. 영상끼리 붙이면 영상으로, 오디오가 섞이거나 '오디오로 변환'을 고르면 소리만 이어 오디오로 저장합니다. 같은 파일을 여러 번 넣을 수도 있습니다.")
             }
             selected.forEachIndexed { i, m ->
                 MediaRow(vm, m.entry, Modifier.fillMaxWidth(), meta = m.meta) {
@@ -316,38 +477,50 @@ fun MergeScreen(vm: MainViewModel) {
                     IconButton(onClick = { selected.removeAt(i) }) { Icon(Icons.Default.Close, "빼기") }
                 }
             }
-            OutlinedButton(
-                onClick = { pick(when (isVideo) { true -> MediaKind.VIDEO; false -> MediaKind.AUDIO; null -> MediaKind.ANY }) },
-                modifier = Modifier.fillMaxWidth(),
-            ) {
+            OutlinedButton(onClick = { pick(MediaKind.ANY) }, modifier = Modifier.fillMaxWidth()) {
                 Icon(Icons.Default.Add, null)
                 Spacer(Modifier.width(4.dp))
-                Text(if (isVideo == null) "미디어 추가" else if (isVideo) "영상 추가" else "오디오 추가")
+                Text("미디어 추가")
             }
         }
 
-        val ext = if (isVideo == true) "mp4" else "m4a"
+        if (anyVideo) {
+            Section("결과 형식") {
+                SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
+                    SegmentedButton(!audioOut, { toAudio = false }, SegmentedButtonDefaults.itemShape(0, 2), enabled = allVideo) {
+                        Text("영상 (MP4)")
+                    }
+                    SegmentedButton(audioOut, { toAudio = true }, SegmentedButtonDefaults.itemShape(1, 2)) { Text("오디오로 변환") }
+                }
+                HintText(
+                    when {
+                        mixed -> "영상과 오디오가 섞여 있어 오디오로만 저장할 수 있습니다. 영상은 소리만 씁니다."
+                        audioOut -> "영상들의 소리만 이어 오디오로 저장합니다."
+                        else -> "MP4(H.264·AAC)로 저장합니다. 화면 크기가 다른 영상은 첫 번째 영상 크기에 맞춰 비율을 유지하고, 남는 부분은 검은 여백이 됩니다."
+                    },
+                )
+            }
+        }
+
         Section("저장") {
-            OutlinedTextField(
-                outName, { outName = it }, Modifier.fillMaxWidth(),
-                label = { Text("저장할 파일 이름") },
-                placeholder = { Text(if (isVideo == true) "합친 영상" else "합친 오디오") },
-                suffix = { Text(".$ext") }, singleLine = true,
-            )
-            HintText(
-                if (isVideo == true) "MP4(H.264·AAC)로 저장합니다. 화면 크기가 다른 영상은 첫 번째 영상 크기에 맞춰 비율을 유지하고, 남는 부분은 검은 여백이 됩니다."
-                else "M4A(AAC)로 저장합니다. 첫 번째 파일의 태그와 커버 이미지가 결과 파일에 복사됩니다.",
-            )
+            if (audioOut) {
+                FormatPicker(options, selected.sumOf { it.meta.durationMs }, onFormat = vm::selectFormat, onBitrate = vm::selectBitrate, allowOriginal = false)
+            }
+            TextInput("저장할 파일 이름", outName, suffix = ".$ext", placeholder = defaultName) { outName = it }
+            if (audioOut && selected.firstOrNull()?.isVideo == false) HintText("첫 번째 파일의 태그와 커버 이미지가 결과 파일에 복사됩니다.")
             SaveDestinationNote(vm)
         }
 
         FilledTonalButton(
-            onClick = { vm.merge(selected.toList(), outName.ifBlank { if (isVideo == true) "합친 영상" else "합친 오디오" }) },
+            onClick = {
+                val opts = if (options.bitrateKbps == null && options.format.bitrates.isNotEmpty()) options.copy(bitrateKbps = options.format.defaultBitrate) else options
+                vm.merge(selected.toList(), outName.ifBlank { defaultName }, toAudio || mixed, opts)
+            },
             enabled = selected.size >= 2,
             modifier = Modifier.fillMaxWidth().height(52.dp),
         ) {
-            Icon(Icons.Default.MergeType, null)
-            Text("  이어 붙이기")
+            Icon(Icons.AutoMirrored.Filled.MergeType, null)
+            Text(if (audioOut && anyVideo) "  이어 붙여 ${options.format.label}로 저장" else "  이어 붙이기")
         }
         Spacer(Modifier.height(24.dp))
     }

@@ -33,6 +33,13 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.DpSize
+import androidx.compose.ui.graphics.Color
+import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.SliderDefaults
 import com.example.videotoaudio.SaveMode
 import com.example.videotoaudio.media.ExportOptions
 import com.example.videotoaudio.media.OutputFormat
@@ -75,6 +82,7 @@ fun TimeField(
     label: String,
     valueMs: Long,
     modifier: Modifier = Modifier,
+    accent: Color? = null,
     onCommit: (Long) -> String?,
 ) {
     var text by remember { mutableStateOf(formatPrecise(valueMs)) }
@@ -93,7 +101,7 @@ fun TimeField(
     OutlinedTextField(
         value = text,
         onValueChange = { text = it; error = null },
-        modifier = modifier.onFocusChanged {
+        modifier = modifier.focusArea().onFocusChanged {
             if (focused && !it.isFocused) {
                 commit()
                 if (error != null) { text = formatPrecise(valueMs); error = null }
@@ -103,16 +111,31 @@ fun TimeField(
         label = { Text(label) },
         singleLine = true,
         isError = error != null,
+        colors = if (accent == null) OutlinedTextFieldDefaults.colors() else OutlinedTextFieldDefaults.colors(
+            focusedBorderColor = accent,
+            unfocusedBorderColor = accent.copy(alpha = 0.6f),
+            focusedLabelColor = accent,
+            unfocusedLabelColor = accent,
+        ),
         supportingText = error?.let { { Text(it) } },
         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Text, imeAction = ImeAction.Done, autoCorrectEnabled = false),
         keyboardActions = KeyboardActions(onDone = { commit(); if (error == null) focus.clearFocus() }),
     )
 }
 
+/** 구간 시작 표시 색 (초록) */
+@Composable
+fun startColor(): Color = if (isSystemInDarkTheme()) Color(0xFF81C784) else Color(0xFF2E7D32)
+
+/** 구간 끝 표시 색 (주황) */
+@Composable
+fun endColor(): Color = if (isSystemInDarkTheme()) Color(0xFFFFB74D) else Color(0xFFE65100)
+
 /**
- * 구간 편집: 드래그(RangeSlider) + 시작/끝 시간 직접 입력 + 미세 조정 버튼.
+ * 구간 편집: 드래그(RangeSlider, 시작=초록·끝=주황 손잡이) + 시작/끝 시간 직접 입력.
  * [positionMs] 가 있으면 '현재 재생 위치 → 시작/끝' 버튼을 보여준다.
  */
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun RangeEditor(
     durationMs: Long,
@@ -122,19 +145,31 @@ fun RangeEditor(
     onChange: (Long, Long) -> Unit,
 ) {
     val duration = durationMs.coerceAtLeast(1)
+    val startTint = startColor()
+    val endTint = endColor()
+    val startSource = remember { MutableInteractionSource() }
+    val endSource = remember { MutableInteractionSource() }
     RangeSlider(
         value = startMs.toFloat()..endMs.toFloat(),
         onValueChange = { onChange(it.start.toLong(), it.endInclusive.toLong()) },
         valueRange = 0f..duration.toFloat(),
+        startInteractionSource = startSource,
+        endInteractionSource = endSource,
+        startThumb = {
+            SliderDefaults.Thumb(startSource, colors = SliderDefaults.colors(thumbColor = startTint), thumbSize = DpSize(8.dp, 44.dp))
+        },
+        endThumb = {
+            SliderDefaults.Thumb(endSource, colors = SliderDefaults.colors(thumbColor = endTint), thumbSize = DpSize(8.dp, 44.dp))
+        },
     )
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        TimeField("시작", startMs, Modifier.weight(1f)) { ms ->
+        TimeField("시작", startMs, Modifier.weight(1f), accent = startTint) { ms ->
             when {
                 ms >= endMs -> "끝보다 앞이어야 합니다"
                 else -> { onChange(ms, endMs); null }
             }
         }
-        TimeField("끝", endMs, Modifier.weight(1f)) { ms ->
+        TimeField("끝", endMs, Modifier.weight(1f), accent = endTint) { ms ->
             when {
                 ms > duration -> "전체 길이(${formatPrecise(duration)})를 넘습니다"
                 ms <= startMs -> "시작보다 뒤여야 합니다"
@@ -153,17 +188,6 @@ fun RangeEditor(
             Nudge("현재 위치 → 끝", Modifier.weight(1f)) { if (positionMs > startMs) onChange(startMs, positionMs.coerceAtMost(duration)) }
         }
     }
-    val minLen = 100L
-    @Composable
-    fun nudgeRow(label: String, adjust: (Long) -> Unit) =
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            Text(label, style = MaterialTheme.typography.labelLarge, modifier = Modifier.width(28.dp))
-            listOf(-1000L to "-1초", -100L to "-0.1", 100L to "+0.1", 1000L to "+1초").forEach { (d, t) ->
-                Nudge(t, Modifier.weight(1f)) { adjust(d) }
-            }
-        }
-    nudgeRow("시작") { d -> onChange((startMs + d).coerceIn(0, endMs - minLen), endMs) }
-    nudgeRow("끝") { d -> onChange(startMs, (endMs + d).coerceIn(startMs + minLen, duration)) }
 }
 
 @Composable

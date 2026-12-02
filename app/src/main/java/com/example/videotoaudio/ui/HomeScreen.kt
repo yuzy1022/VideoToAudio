@@ -18,7 +18,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
-import androidx.compose.material.icons.filled.AudioFile
 import androidx.compose.material.icons.filled.ContentCut
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.LibraryMusic
@@ -77,21 +76,26 @@ fun MenuCard(
 
 @Composable
 fun HomeScreen(vm: MainViewModel) {
+    val scope = rememberCoroutineScope()
+    val pickForTags = rememberMediaPicker(vm, "태그를 편집할 파일") { list ->
+        scope.launch { vm.openMedia(list.first())?.let(vm::openTags) }
+    }
     Column(
         Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
         MenuCard(
-            Icons.Default.ContentCut, "미디어 편집", "영상·오디오 자르기, 붙이기, 태그 편집",
+            Icons.Default.ContentCut, "자르기", "원하는 구간만 남기거나 잘라내기 · 영상은 오디오로 변환도",
             MaterialTheme.colorScheme.primaryContainer,
-        ) { vm.open(Screen.EDIT) }
+        ) { vm.openTrim(null) }
         MenuCard(
-            Icons.Default.AudioFile, "변환", "영상 → 오디오 (M4A·MP3·FLAC·WAV)",
+            Icons.Default.MergeType, "붙이기", "여러 영상·오디오를 순서대로 이어 붙이기 · 오디오로 변환도",
             MaterialTheme.colorScheme.tertiaryContainer,
-        ) { vm.open(Screen.CONVERT) }
-        MenuCard(
-            Icons.Default.LibraryMusic, "라이브러리", "최근 작업한 파일과 추가한 파일",
-        ) { vm.open(Screen.LIBRARY) }
+        ) { vm.open(Screen.MERGE) }
+        MenuCard(Icons.Default.Sell, "태그 편집", "제목·아티스트·앨범·커버 이미지 (MP3·M4A·FLAC·MP4 …)") {
+            pickForTags(MediaKind.ANY)
+        }
+        MenuCard(Icons.Default.LibraryMusic, "라이브러리", "최근 작업한 파일과 추가한 파일") { vm.open(Screen.LIBRARY) }
 
         // 저장 설정 요약
         Card(Modifier.fillMaxWidth(), colors = CardDefaults.outlinedCardColors(), border = CardDefaults.outlinedCardBorder()) {
@@ -116,30 +120,7 @@ fun HomeScreen(vm: MainViewModel) {
                 }
             }
         }
-    }
-}
-
-/** 편집 메뉴: 자르기 / 붙이기 / 태그 편집 */
-@Composable
-fun EditHubScreen(vm: MainViewModel) {
-    val scope = rememberCoroutineScope()
-    val pickForTags = rememberMediaPicker(vm, "태그를 편집할 파일") { list ->
-        scope.launch { vm.openMedia(list.first())?.let(vm::openTags) }
-    }
-    Column(
-        Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp),
-    ) {
-        MenuCard(Icons.Default.ContentCut, "자르기", "원하는 구간만 남기거나, 구간을 잘라내고 앞뒤 잇기") {
-            vm.openTrim(null)
-        }
-        MenuCard(Icons.Default.MergeType, "붙이기", "여러 영상 또는 여러 오디오를 순서대로 이어 붙이기") {
-            vm.open(Screen.MERGE)
-        }
-        MenuCard(Icons.Default.Sell, "태그 편집", "제목·아티스트·앨범·커버 이미지 등 (MP3·M4A·FLAC·MP4 …)") {
-            pickForTags(MediaKind.ANY)
-        }
-        HintText("영상: MP4·MOV·MKV·WEBM 등을 열 수 있고, 결과는 MP4로 저장됩니다. 태그 편집은 MP4·M4V·MOV 영상만 가능합니다.")
+        HintText("영상: MP4·MOV·MKV·WEBM 등을 열 수 있고, 영상 결과는 MP4로 저장됩니다. 태그 편집은 MP4·M4V·MOV 영상만 가능합니다.")
     }
 }
 

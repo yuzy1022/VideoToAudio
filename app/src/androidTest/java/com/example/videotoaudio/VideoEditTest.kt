@@ -184,4 +184,38 @@ class VideoEditTest {
         assertTrue(lib.list(null).none { it.uri == uri })
         assertFalse(lib.contains(uri))
     }
+
+    /** 영상 + 오디오를 섞어 소리만 이어 MP3·M4A 로 (붙이기 → 오디오로 변환) */
+    @Test
+    fun mergeVideoAndAudioIntoAudio() = runBlocking {
+        val video = asset("sample_video.mp4")
+        val song = asset("song.mp3")
+        val total = info(video).durationMs + MediaMetadataRetriever().run {
+            setDataSource(song.absolutePath)
+            extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)!!.toLong().also { release() }
+        }
+        for (format in listOf(com.example.videotoaudio.media.OutputFormat.M4A, com.example.videotoaudio.media.OutputFormat.MP3)) {
+            val out = File(dir, "mixed.${format.ext}")
+            processor.mergeAudio(listOf(Uri.fromFile(video), Uri.fromFile(song)), out,
+                com.example.videotoaudio.media.ExportOptions(format, 192)) {}
+            val i = info(out)
+            assertTrue("소리 있음", i.hasAudio)
+            assertFalse("영상 없음", i.hasVideo)
+            assertTrue("$format 길이 ${i.durationMs} ≈ $total", abs(i.durationMs - total) < 400)
+            assertFalse("임시 파일 정리", File(dir, "mixed.merge.m4a").exists())
+        }
+    }
+
+    /** 영상의 여러 구간을 오디오(MP3)로 (자르기 → 오디오로 변환) */
+    @Test
+    fun trimVideoToAudio() = runBlocking {
+        val video = asset("sample_video.mp4")
+        val out = File(dir, "cut.mp3")
+        val pieces = MediaProcessor.trimPieces(info(video).durationMs, listOf(Range(1000, 3000), Range(5000, 6000)), false)
+        processor.extractAudio(Uri.fromFile(video), out, pieces,
+            com.example.videotoaudio.media.ExportOptions(com.example.videotoaudio.media.OutputFormat.MP3, 128)) {}
+        val i = info(out)
+        assertFalse(i.hasVideo)
+        assertTrue("길이 ${i.durationMs} ≈ 3000", abs(i.durationMs - 3000) < 150)
+    }
 }
