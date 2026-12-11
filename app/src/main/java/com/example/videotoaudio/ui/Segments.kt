@@ -27,7 +27,6 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Checkbox
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -66,6 +65,9 @@ import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.material.icons.filled.ExpandLess
+import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.snapshots.SnapshotStateList
 import androidx.compose.ui.geometry.Offset
@@ -104,6 +106,11 @@ fun SegmentsEditor(
     val endTint = endColor()
 
     DisposableEffect(uri) { onDispose { vm.pause() } }
+    LaunchedEffect(uri) { vm.loadWaveform(uri) }
+    val wave = vm.waveform
+    val waveBar = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f)
+    val silentMark = MaterialTheme.colorScheme.error.copy(alpha = 0.7f)
+    var editorOpen by rememberSaveable { mutableStateOf(true) }
 
     // 재생 (구간 위치를 귀로 확인하고 '현재 위치 → 시작/끝' 으로 지정)
     Row(verticalAlignment = Alignment.CenterVertically) {
@@ -119,11 +126,11 @@ fun SegmentsEditor(
         Text(formatTime(pos, true), style = MaterialTheme.typography.labelMedium)
     }
 
-    // 타임라인: 전체 길이 위에 구간들을 표시. 누르면 그 구간 선택
+    // 타임라인: 전체 길이의 소리 그래프 위에 구간들을 표시. 누르면 그 구간 선택
     Canvas(
         Modifier
             .fillMaxWidth()
-            .height(28.dp)
+            .height(64.dp)
             .clip(RoundedCornerShape(6.dp))
             .pointerInput(segments.toList()) {
                 detectTapGestures { o ->
@@ -138,7 +145,26 @@ fun SegmentsEditor(
         segments.forEachIndexed { i, r ->
             val x0 = r.startMs / d * size.width
             val x1 = (r.endMs ?: durationMs) / d * size.width
-            drawRect(if (i == selected) primary else dim, Offset(x0, 0f), Size((x1 - x0).coerceAtLeast(2f), size.height))
+            drawRect(
+                (if (i == selected) primary else dim).copy(alpha = if (i == selected) 0.28f else 0.14f),
+                Offset(x0, 0f), Size((x1 - x0).coerceAtLeast(2f), size.height),
+            )
+        }
+        if (wave != null) {
+            val sel = segments.getOrNull(selected)
+            drawWaveform(wave, 0, durationMs, { ms ->
+                when {
+                    sel != null && ms >= sel.startMs && ms <= (sel.endMs ?: durationMs) -> primary
+                    segments.any { ms >= it.startMs && ms <= (it.endMs ?: durationMs) } -> dim
+                    else -> waveBar
+                }
+            }, silentMark)
+        } else {
+            segments.forEachIndexed { i, r ->
+                val x0 = r.startMs / d * size.width
+                val x1 = (r.endMs ?: durationMs) / d * size.width
+                drawRect(if (i == selected) primary else dim, Offset(x0, 0f), Size((x1 - x0).coerceAtLeast(2f), size.height))
+            }
         }
         // 선택한 구간의 시작(초록)·끝(주황) 표시
         segments.getOrNull(selected)?.let { r ->
@@ -156,6 +182,14 @@ fun SegmentsEditor(
     Row {
         Text("0:00", style = MaterialTheme.typography.labelSmall, modifier = Modifier.weight(1f))
         Text(formatTime(durationMs), style = MaterialTheme.typography.labelSmall)
+    }
+    when {
+        vm.waveformError != null -> Text(vm.waveformError!!, style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant)
+        wave == null || !wave.complete -> Text(
+            "소리 그래프 불러오는 중" + (wave?.let { " ${(it.coveredMs * 100 / durationMs.coerceAtLeast(1)).coerceAtMost(99)}%" } ?: "…"),
+            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
     }
 
     // 구간 목록
@@ -234,7 +268,33 @@ fun SegmentsEditor(
     // 선택한 구간 편집
     segments.getOrNull(selected)?.let { r ->
         HorizontalDivider(Modifier.padding(vertical = 4.dp))
-        Text("구간 ${selected + 1} 편집", style = MaterialTheme.typography.titleSmall)
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(8.dp))
+                .clickable { editorOpen = !editorOpen }
+                .padding(vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text("구간 ${selected + 1} 편집", style = MaterialTheme.typography.titleSmall, modifier = Modifier.weight(1f))
+            Icon(
+                if (editorOpen) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                if (editorOpen) "접기" else "펼치기",
+            )
+        }
+        if (!editorOpen) return@let
+        val end = r.endMs ?: durationMs
+        // 시작·끝 부근 확대 그래프: 무음이 어디서 끝나고 시작되는지 보면서 맞춘다
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            EdgeWaveform(
+                "시작", wave, r.startMs, startTint, if (active) pos else null,
+                minMs = 0, maxMs = end - 1, durationMs = durationMs, modifier = Modifier.weight(1f),
+            ) { segments[selected] = Range(it, r.endMs) }
+            EdgeWaveform(
+                "끝", wave, end, endTint, if (active) pos else null,
+                minMs = r.startMs + 1, maxMs = durationMs, durationMs = durationMs, modifier = Modifier.weight(1f),
+            ) { segments[selected] = Range(r.startMs, it) }
+        }
         RangeEditor(durationMs, r.startMs, r.endMs ?: durationMs, if (active) pos else null) { s, e ->
             segments[selected] = Range(s, e)
         }

@@ -29,6 +29,8 @@ import com.example.videotoaudio.media.MediaProcessor.Companion.toJpeg
 import com.example.videotoaudio.media.OutputFormat
 import com.example.videotoaudio.media.Range
 import com.example.videotoaudio.media.VideoClip
+import com.example.videotoaudio.media.Waveform
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
@@ -426,6 +428,42 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             trimTarget = e?.let { openMedia(it) }
         }
         return "원본 파일을 덮어썼습니다: ${media.entry.name}"
+    }
+
+    // ── 소리 그래프 ───────────────────────────────────────
+
+    /** 지금 편집 중인 파일의 소리 그래프 (읽는 중이면 앞부분만) */
+    var waveform by mutableStateOf<Waveform?>(null)
+        private set
+    var waveformError by mutableStateOf<String?>(null)
+        private set
+    private var waveformUri: Uri? = null
+    private var waveformJob: Job? = null
+    private var waveformGen = 0
+
+    /** [uri] 의 소리 그래프를 읽는다. 같은 파일을 이미 읽었거나 읽는 중이면 그대로 둔다. */
+    fun loadWaveform(uri: Uri) {
+        if (waveformUri == uri && (waveform?.complete == true || waveformJob?.isActive == true)) return
+        waveformJob?.cancel()
+        waveformUri = uri
+        waveform = null
+        waveformError = null
+        val gen = ++waveformGen
+        waveformJob = viewModelScope.launch {
+            try {
+                withContext(Dispatchers.Default) {
+                    val job = coroutineContext[Job]!!
+                    Waveform.read(ctx, uri, checkCancelled = { job.ensureActive() }) { w ->
+                        // 마지막 결과는 읽기가 끝난 뒤에 반영되므로 job 상태 대신 '같은 요청인지'로 확인한다
+                        viewModelScope.launch { if (waveformGen == gen) waveform = w }
+                    }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                if (waveformGen == gen) waveformError = "소리를 읽을 수 없습니다 (소리가 없는 파일일 수 있음)"
+            }
+        }
     }
 
     // ── 영상 → 오디오 출력 설정 ─────────────────────────
